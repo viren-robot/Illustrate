@@ -12,6 +12,7 @@
   header .brand { font-weight:700; margin-right:12px; letter-spacing:.3px; }
   button { background:#363943; color:var(--text); border:1px solid var(--line); border-radius:6px; padding:5px 10px; cursor:pointer; font:inherit; }
   button:hover { background:#444852; }
+  button:disabled { opacity:.4; cursor:default; background:#363943; }
   button.on { background:var(--accent); border-color:var(--accent); }
   .sep { width:1px; height:22px; background:var(--line); margin:0 4px; }
   main { display:flex; height:calc(100% - 44px); }
@@ -82,6 +83,12 @@
       <button id="btn-dup">Duplicate</button>
       <button id="btn-del">Delete</button>
     </div>
+    <h3>Clipping mask</h3>
+    <p class="hint" style="margin:0 0 6px">Select two or more objects. The <b>topmost</b> one becomes the mask and clips the others.</p>
+    <div style="display:flex;gap:6px">
+      <button id="btn-clip" title="Make clipping mask (Ctrl+7)" disabled>Make mask</button>
+      <button id="btn-release" title="Release clipping mask (Ctrl+Alt+7)" disabled>Release</button>
+    </div>
 
     <fieldset id="props" disabled>
       <h3>Transform</h3>
@@ -149,7 +156,8 @@
   const props = document.getElementById('props');
 
   let shapes = [];
-  let selId = null;
+  let selId = null;          // primary (last clicked) selection
+  let selIds = [];           // all selected ids
   let tool = 'select';
   let zoom = 1;
   let undoStack = [], redoStack = [];
@@ -255,21 +263,46 @@
     body += face;
     if (s.op !== 1) body = `<g opacity="${s.op}">${body}</g>`;
     if (s.shadow.on) body = `<g filter="url(#sh${s.id})">${body}</g>`;
+    // Objects in a clipping group are clipped by its mask (shadow included, like Illustrator)
+    if (s.clipGroup) body = `<g clip-path="url(#c${s.clipGroup})">${body}</g>`;
     return `<g data-id="${s.id}">${body}</g>`;
+  }
+
+  // A clip group is: one mask shape (isMask, topmost) + the objects it clips (clipGroup = same id).
+  // Masks are hidden from the canvas and used only as a <clipPath>.
+  function clipPathFor(m) {
+    return `<clipPath id="c${m.clipGroup}">${geom(m, '#000000', 'none', 0)}</clipPath>`;
+  }
+
+  // Remove clip links that point at a mask which no longer exists (e.g. after undo or deletion)
+  function sanitizeClips() {
+    const live = new Set(shapes.filter(s => s.isMask).map(s => s.clipGroup));
+    shapes.forEach(s => {
+      if (s.clipGroup && !live.has(s.clipGroup)) s.clipGroup = null;
+      if (s.isMask && !shapes.some(o => o !== s && o.clipGroup === s.clipGroup)) { s.isMask = false; s.clipGroup = null; }
+    });
   }
 
   // ---------- rendering ----------
   function render() {
-    defs.innerHTML = shapes.map(filtersFor).join('');
-    content.innerHTML = `<rect width="${W}" height="${H}" fill="#ffffff"/>` + shapes.map(shapeMarkup).join('');
+    sanitizeClips();
+    const masks = shapes.filter(s => s.isMask);
+    defs.innerHTML = shapes.map(filtersFor).join('') + masks.map(clipPathFor).join('');
+    content.innerHTML = `<rect width="${W}" height="${H}" fill="#ffffff"/>` +
+      shapes.filter(s => !s.isMask).map(shapeMarkup).join('');
   }
 
   function renderUI() {
     const s = find(selId);
     if (!s) { ui.innerHTML = ''; return; }
-    const b = bbox(s), sw = 1 / zoom, hs = 9 / zoom;
-    let html = `<rect x="${b.x - 3 / zoom}" y="${b.y - 3 / zoom}" width="${b.w + 6 / zoom}" height="${b.h + 6 / zoom}" fill="none" stroke="#2d7ff9" stroke-width="${sw}" stroke-dasharray="${4 / zoom} ${3 / zoom}"/>`;
-    if (s.type !== 'text') {
+    const sw = 1 / zoom, hs = 9 / zoom;
+    let html = '';
+    selIds.map(find).filter(Boolean).forEach(o => {
+      const b = bbox(o);
+      html += `<rect x="${b.x - 3 / zoom}" y="${b.y - 3 / zoom}" width="${b.w + 6 / zoom}" height="${b.h + 6 / zoom}" fill="none" stroke="#2d7ff9" stroke-width="${sw}" stroke-dasharray="${4 / zoom} ${3 / zoom}"/>`;
+    });
+    const b = bbox(s);
+    if (selIds.length === 1 && s.type !== 'text') {
       html += `<rect data-handle="se" x="${b.x + b.w - hs / 2}" y="${b.y + b.h - hs / 2}" width="${hs}" height="${hs}" fill="#fff" stroke="#2d7ff9" stroke-width="${sw}" style="cursor:nwse-resize"/>`;
     }
     ui.innerHTML = html;
@@ -280,10 +313,12 @@
     el.innerHTML = '';
     [...shapes].reverse().forEach(s => {
       const d = document.createElement('div');
-      d.className = 'layer' + (s.id === selId ? ' on' : '');
+      d.className = 'layer' + (selIds.includes(s.id) ? ' on' : '');
       const label = s.type === 'text' ? `“${s.text}”` : s.type;
-      d.textContent = label + (s.extrude.on ? '  · 3D' : '') + (s.shadow.on ? '  · shadow' : '');
-      d.onclick = () => { selId = s.id; refresh(); };
+      const tags = (s.isMask ? '  · ✂ clip mask' : '') + (s.clipGroup && !s.isMask ? '  · clipped' : '') +
+        (s.extrude.on ? '  · 3D' : '') + (s.shadow.on ? '  · shadow' : '');
+      d.textContent = label + tags;
+      d.onclick = e => { select(s.id, e.shiftKey); refresh(); };
       el.appendChild(d);
     });
   }
@@ -313,7 +348,7 @@
   }
 
   function refresh() {
-    render(); renderUI(); renderLayers(); updatePanel(); save();
+    pruneSelection(); render(); renderUI(); renderLayers(); updatePanel(); updateClipButtons(); save();
     document.getElementById('zoom-label').textContent = Math.round(zoom * 100) + '%';
   }
 
@@ -330,15 +365,62 @@
     if (!undoStack.length) return;
     redoStack.push(snap());
     shapes = JSON.parse(undoStack.pop());
-    if (!find(selId)) selId = null;
     refresh();
   }
   function redo() {
     if (!redoStack.length) return;
     undoStack.push(snap());
     shapes = JSON.parse(redoStack.pop());
-    if (!find(selId)) selId = null;
     refresh();
+  }
+
+  // Select one object, or toggle it in the selection when shift is held
+  function select(id, additive) {
+    if (!id) { selIds = []; selId = null; return; }
+    if (additive) {
+      if (selIds.includes(id)) selIds = selIds.filter(x => x !== id);
+      else selIds = [...selIds, id];
+      selId = selIds.includes(id) ? id : (selIds[selIds.length - 1] || null);
+    } else {
+      selIds = [id]; selId = id;
+    }
+  }
+  // Keep selection ids valid after undo/redo/delete
+  function pruneSelection() {
+    selIds = selIds.filter(id => find(id));
+    if (!find(selId)) selId = selIds[selIds.length - 1] || null;
+  }
+
+  // ---------- clipping masks ----------
+  function makeClip() {
+    const sel = selIds.map(find).filter(Boolean);
+    if (sel.length < 2) return;
+    const mask = sel.reduce((top, s) => shapes.indexOf(s) > shapes.indexOf(top) ? s : top);
+    const gid = rid();
+    mutate(() => {
+      // release any existing clip groups among the selection first
+      sel.forEach(s => {
+        if (s.isMask) s.isMask = false;
+        s.clipGroup = null;
+      });
+      mask.isMask = true;
+      mask.clipGroup = gid;
+      sel.forEach(s => { if (s !== mask) s.clipGroup = gid; });
+    });
+  }
+  function releaseClip() {
+    const gids = new Set(selIds.map(find).filter(Boolean).map(s => s.clipGroup).filter(Boolean));
+    if (!gids.size) return;
+    mutate(() => {
+      shapes.forEach(s => {
+        if (gids.has(s.clipGroup)) { s.clipGroup = null; s.isMask = false; }
+      });
+    });
+  }
+  function updateClipButtons() {
+    const sel = selIds.map(find).filter(Boolean);
+    document.getElementById('btn-clip').disabled = sel.length < 2;
+    document.getElementById('btn-release').disabled = !sel.some(s => s.clipGroup);
   }
 
   // ---------- pointer interaction ----------
@@ -369,16 +451,23 @@
 
     const handle = e.target.dataset && e.target.dataset.handle;
     const s = find(selId);
-    if (handle && s) {
+    if (handle && s && selIds.length === 1) {
       drag = { mode: 'resize', s, sx: p.x, sy: p.y, ow: s.w, oh: s.h, before };
     } else {
       const g = e.target.closest && e.target.closest('[data-id]');
       if (g) {
-        selId = g.dataset.id;
-        const hit = find(selId);
-        drag = { mode: 'move', s: hit, sx: p.x, sy: p.y, ox: hit.x, oy: hit.y, before };
-      } else {
-        selId = null;
+        const id = g.dataset.id;
+        const wasSelected = selIds.includes(id);
+        if (e.shiftKey) select(id, true);
+        else if (!wasSelected) select(id, false);
+        else selId = id; // keep the group selection, make this the primary
+        // Only start a move if this object is still selected (shift-click may have removed it)
+        if (selIds.includes(id)) {
+          const origs = selIds.map(find).filter(Boolean).map(o => ({ o, x: o.x, y: o.y }));
+          drag = { mode: 'move', sx: p.x, sy: p.y, origs, before };
+        }
+      } else if (!e.shiftKey) {
+        select(null);
       }
     }
     svg.setPointerCapture(e.pointerId);
@@ -396,7 +485,7 @@
         s.w = Math.abs(p.x - x0); s.h = Math.abs(p.y - y0);
       }
     } else if (d.mode === 'move') {
-      s.x = d.ox + (p.x - d.sx); s.y = d.oy + (p.y - d.sy);
+      d.origs.forEach(({ o, x, y }) => { o.x = x + (p.x - d.sx); o.y = y + (p.y - d.sy); });
     } else if (d.mode === 'resize') {
       s.w = Math.max(4, d.ow + (p.x - d.sx));
       s.h = Math.max(4, d.oh + (p.y - d.sy));
@@ -462,19 +551,28 @@
     shapes.unshift(shapes.splice(i, 1)[0]);
   });
   function duplicate() {
-    const s = find(selId); if (!s) return;
+    const sel = selIds.map(find).filter(Boolean);
+    if (!sel.length) return;
     mutate(() => {
-      const c = JSON.parse(JSON.stringify(s));
-      c.id = rid(); c.x += 20; c.y += 20;
-      shapes.push(c); selId = c.id;
+      const copies = sel.map(s => {
+        const c = JSON.parse(JSON.stringify(s));
+        c.id = rid(); c.x += 20; c.y += 20;
+        c.isMask = false; c.clipGroup = null; // copies are plain objects
+        return c;
+      });
+      shapes.push(...copies);
+      selIds = copies.map(c => c.id); selId = copies[copies.length - 1].id;
     });
   }
   document.getElementById('btn-dup').onclick = duplicate;
   function deleteSel() {
-    if (!find(selId)) return;
-    mutate(() => { shapes = shapes.filter(s => s.id !== selId); selId = null; });
+    const ids = new Set(selIds);
+    if (!ids.size) return;
+    mutate(() => { shapes = shapes.filter(s => !ids.has(s.id)); selIds = []; selId = null; });
   }
   document.getElementById('btn-del').onclick = deleteSel;
+  document.getElementById('btn-clip').onclick = makeClip;
+  document.getElementById('btn-release').onclick = releaseClip;
 
   // ---------- toolbar ----------
   function setActive() {
@@ -494,7 +592,7 @@
   document.getElementById('btn-zoom-in').onclick = () => setZoom(zoom * 1.25);
   document.getElementById('btn-zoom-out').onclick = () => setZoom(zoom / 1.25);
 
-  document.getElementById('btn-new').onclick = () => mutate(() => { shapes = []; selId = null; });
+  document.getElementById('btn-new').onclick = () => mutate(() => { shapes = []; selIds = []; selId = null; });
 
   function download(name, blob) {
     const a = document.createElement('a');
@@ -530,14 +628,15 @@
     if (mod && k === 'z' && !e.shiftKey) { e.preventDefault(); undo(); return; }
     if (mod && (k === 'y' || (k === 'z' && e.shiftKey))) { e.preventDefault(); redo(); return; }
     if (mod && k === 'd') { e.preventDefault(); duplicate(); return; }
+    if (mod && e.code === 'Digit7') { e.preventDefault(); e.altKey ? releaseClip() : makeClip(); return; }
     if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); deleteSel(); return; }
     const tools = { v: 'select', r: 'rect', e: 'ellipse', l: 'line', t: 'text' };
     if (!mod && tools[k]) { tool = tools[k]; setActive(); return; }
     const arrows = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
-    if (arrows[e.key] && find(selId)) {
+    if (arrows[e.key] && selIds.length) {
       e.preventDefault();
       const step = e.shiftKey ? 10 : 1;
-      mutate(() => { const s = find(selId); s.x += arrows[e.key][0] * step; s.y += arrows[e.key][1] * step; });
+      mutate(() => selIds.map(find).filter(Boolean).forEach(s => { s.x += arrows[e.key][0] * step; s.y += arrows[e.key][1] * step; }));
     }
   });
 
@@ -571,7 +670,7 @@
     cube.shadow = { on: true, dx: 10, dy: 16, blur: 20, color: '#000000', a: 0.35 };
 
     shapes = [card, btn, ball, title, cube];
-    selId = null;
+    selIds = []; selId = null;
     undoStack = []; redoStack = [];
   }
 
