@@ -1,0 +1,592 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Illustrate — vector editor with 3D effects</title>
+<style>
+  :root { --bg:#1e1f23; --panel:#2a2c32; --line:#3a3d46; --text:#e6e8ee; --muted:#9aa0ad; --accent:#2d7ff9; }
+  * { box-sizing: border-box; }
+  html, body { margin:0; height:100%; background:var(--bg); color:var(--text); font:13px/1.3 Inter, system-ui, Arial, sans-serif; overflow:hidden; }
+  header { height:44px; display:flex; align-items:center; gap:8px; padding:0 12px; background:var(--panel); border-bottom:1px solid var(--line); }
+  header .brand { font-weight:700; margin-right:12px; letter-spacing:.3px; }
+  button { background:#363943; color:var(--text); border:1px solid var(--line); border-radius:6px; padding:5px 10px; cursor:pointer; font:inherit; }
+  button:hover { background:#444852; }
+  button.on { background:var(--accent); border-color:var(--accent); }
+  .sep { width:1px; height:22px; background:var(--line); margin:0 4px; }
+  main { display:flex; height:calc(100% - 44px); }
+  #tools { width:52px; background:var(--panel); border-right:1px solid var(--line); display:flex; flex-direction:column; gap:6px; padding:8px 6px; }
+  #tools button { width:40px; height:40px; padding:0; font-size:16px; }
+  #stage { flex:1; overflow:auto; position:relative; background:#16171a; }
+  #canvas-wrap { padding:40px; display:inline-block; min-width:100%; min-height:100%; }
+  #art { background:#fff; box-shadow:0 10px 40px rgba(0,0,0,.5); display:block; user-select:none; touch-action:none; }
+  aside { width:280px; background:var(--panel); border-left:1px solid var(--line); overflow-y:auto; padding:10px 12px 40px; }
+  aside h3 { margin:14px 0 6px; font-size:11px; text-transform:uppercase; letter-spacing:.8px; color:var(--muted); }
+  label.row { display:grid; grid-template-columns: 96px 1fr; align-items:center; gap:8px; margin:5px 0; }
+  label.row input[type=number] { width:100%; background:#1b1c20; color:var(--text); border:1px solid var(--line); border-radius:5px; padding:4px 6px; }
+  input[type=color] { width:100%; height:26px; border:none; background:none; padding:0; }
+  input[type=range] { width:100%; }
+  fieldset { border:none; padding:0; margin:0; min-width:0; }
+  fieldset:disabled { opacity:.4; }
+  .toggle { display:flex; align-items:center; gap:6px; font-weight:600; }
+  .layer { padding:5px 8px; border-radius:5px; cursor:pointer; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .layer:hover { background:#353843; }
+  .layer.on { background:var(--accent); }
+  #layers { max-height:200px; overflow-y:auto; border:1px solid var(--line); border-radius:6px; padding:4px; }
+  .hint { color:var(--muted); font-size:12px; margin-top:12px; line-height:1.5; }
+  kbd { background:#363943; border-radius:3px; padding:0 4px; font-size:11px; }
+</style>
+</head>
+<body>
+<header>
+  <span class="brand">Illustrate</span>
+  <button id="btn-new">New</button>
+  <button id="btn-demo">Demo scene</button>
+  <span class="sep"></span>
+  <button id="btn-undo" title="Undo (Ctrl+Z)">Undo</button>
+  <button id="btn-redo" title="Redo (Ctrl+Shift+Z)">Redo</button>
+  <span class="sep"></span>
+  <button id="btn-zoom-out">−</button>
+  <span id="zoom-label" style="min-width:48px;text-align:center">100%</span>
+  <button id="btn-zoom-in">+</button>
+  <span class="sep"></span>
+  <button id="btn-svg">Export SVG</button>
+  <button id="btn-png">Export PNG</button>
+</header>
+
+<main>
+  <nav id="tools">
+    <button data-tool="select" class="on" title="Select (V)">➤</button>
+    <button data-tool="rect" title="Rectangle (R)">▭</button>
+    <button data-tool="ellipse" title="Ellipse (E)">◯</button>
+    <button data-tool="line" title="Line (L)">╱</button>
+    <button data-tool="text" title="Text (T)">T</button>
+  </nav>
+
+  <div id="stage">
+    <div id="canvas-wrap">
+      <svg id="art" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 700" width="1000" height="700">
+        <defs id="defs"></defs>
+        <g id="content"></g>
+        <g id="ui"></g>
+      </svg>
+    </div>
+  </div>
+
+  <aside>
+    <h3>Layers</h3>
+    <div id="layers"></div>
+    <div style="display:flex;gap:6px;margin-top:6px;flex-wrap:wrap">
+      <button id="btn-front">Bring front</button>
+      <button id="btn-back">Send back</button>
+      <button id="btn-dup">Duplicate</button>
+      <button id="btn-del">Delete</button>
+    </div>
+
+    <fieldset id="props" disabled>
+      <h3>Transform</h3>
+      <label class="row">X <input type="number" data-p="x"></label>
+      <label class="row">Y <input type="number" data-p="y"></label>
+      <label class="row">Width <input type="number" data-p="w" min="1"></label>
+      <label class="row">Height <input type="number" data-p="h" min="1"></label>
+
+      <h3>Fill</h3>
+      <label class="row">Color <input type="color" data-p="fill"></label>
+      <label class="toggle"><input type="checkbox" data-p="grad"> Gradient</label>
+      <label class="row">End color <input type="color" data-p="fill2"></label>
+
+      <h3>Stroke</h3>
+      <label class="row">Color <input type="color" data-p="stroke"></label>
+      <label class="row">Width <input type="range" min="0" max="30" step="1" data-p="sw"></label>
+
+      <h3>Appearance</h3>
+      <label class="row">Opacity <input type="range" min="0" max="1" step="0.01" data-p="op"></label>
+      <div data-only="rect"><label class="row">Corner radius <input type="range" min="0" max="200" step="1" data-p="rx"></label></div>
+
+      <div data-only="text">
+        <h3>Text</h3>
+        <label class="row">Content <input type="text" data-p="text"></label>
+        <label class="row">Size <input type="number" min="8" max="400" data-p="fs"></label>
+      </div>
+
+      <h3 class="toggle" style="color:var(--text)"><input type="checkbox" data-p="shadow.on"> Drop shadow</h3>
+      <label class="row">Offset X <input type="range" min="-60" max="60" data-p="shadow.dx"></label>
+      <label class="row">Offset Y <input type="range" min="-60" max="60" data-p="shadow.dy"></label>
+      <label class="row">Blur <input type="range" min="0" max="60" data-p="shadow.blur"></label>
+      <label class="row">Color <input type="color" data-p="shadow.color"></label>
+      <label class="row">Opacity <input type="range" min="0" max="1" step="0.01" data-p="shadow.a"></label>
+
+      <h3 class="toggle" style="color:var(--text)"><input type="checkbox" data-p="inner.on"> Inner shadow</h3>
+      <label class="row">Distance <input type="range" min="0" max="40" data-p="inner.dist"></label>
+      <label class="row">Blur <input type="range" min="0" max="40" data-p="inner.blur"></label>
+      <label class="row">Color <input type="color" data-p="inner.color"></label>
+      <label class="row">Opacity <input type="range" min="0" max="1" step="0.01" data-p="inner.a"></label>
+
+      <h3 class="toggle" style="color:var(--text)"><input type="checkbox" data-p="bevel.on"> Bevel &amp; light (3D)</h3>
+      <label class="row">Size <input type="range" min="1" max="30" data-p="bevel.size"></label>
+      <label class="row">Highlight <input type="range" min="0" max="2" step="0.05" data-p="bevel.light"></label>
+
+      <h3 class="toggle" style="color:var(--text)"><input type="checkbox" data-p="extrude.on"> Extrude (3D depth)</h3>
+      <label class="row">Depth <input type="range" min="1" max="80" data-p="extrude.depth"></label>
+      <label class="row">Angle <input type="range" min="0" max="360" data-p="extrude.angle"></label>
+    </fieldset>
+
+    <p class="hint">
+      <kbd>V</kbd> <kbd>R</kbd> <kbd>E</kbd> <kbd>L</kbd> <kbd>T</kbd> tools · <kbd>Del</kbd> delete ·
+      <kbd>Ctrl</kbd>+<kbd>D</kbd> duplicate · <kbd>Ctrl</kbd>+<kbd>Z</kbd>/<kbd>Shift</kbd>+<kbd>Ctrl</kbd>+<kbd>Z</kbd> undo/redo ·
+      arrows nudge (<kbd>Shift</kbd> = 10px) · double-click text to edit.
+    </p>
+  </aside>
+</main>
+
+<script>
+(() => {
+  const W = 1000, H = 700, NS = 'http://www.w3.org/2000/svg';
+  const svg = document.getElementById('art');
+  const defs = document.getElementById('defs');
+  const content = document.getElementById('content');
+  const ui = document.getElementById('ui');
+  const props = document.getElementById('props');
+
+  let shapes = [];
+  let selId = null;
+  let tool = 'select';
+  let zoom = 1;
+  let undoStack = [], redoStack = [];
+  let drag = null;
+  let panelBefore = null;
+
+  // ---------- helpers ----------
+  const rid = () => 'k' + Math.random().toString(36).slice(2, 9);
+  const esc = t => String(t).replace(/[&<>"']/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[c]));
+  const find = id => shapes.find(s => s.id === id);
+  const snap = () => JSON.stringify(shapes);
+
+  function shade(hex, f) {
+    const n = parseInt(hex.slice(1), 16);
+    const c = [(n >> 16) & 255, (n >> 8) & 255, n & 255].map(v => Math.round(v * f));
+    return '#' + c.map(v => v.toString(16).padStart(2, '0')).join('');
+  }
+
+  function newShape(type, x, y, w, h) {
+    return {
+      id: rid(), type, x, y, w, h,
+      fill: '#4f8cff', fill2: '#9b59ff', grad: false,
+      stroke: '#000000', sw: 0, op: 1, rx: 0,
+      text: 'Text', fs: 64,
+      shadow: { on: false, dx: 10, dy: 12, blur: 12, color: '#000000', a: 0.45 },
+      inner:  { on: false, dist: 4, blur: 6, color: '#000000', a: 0.5 },
+      bevel:  { on: false, size: 3, light: 0.9 },
+      extrude:{ on: false, depth: 16, angle: 45 }
+    };
+  }
+
+  function bbox(s) {
+    if (s.type === 'text') {
+      const w = Math.max(20, s.text.length * s.fs * 0.6);
+      return { x: s.x, y: s.y, w, h: s.fs * 1.2 };
+    }
+    const x = Math.min(s.x, s.x + s.w), y = Math.min(s.y, s.y + s.h);
+    return { x, y, w: Math.abs(s.w), h: Math.abs(s.h) };
+  }
+
+  // ---------- SVG generation ----------
+  function geom(s, fill, stroke, sw) {
+    const f = `fill="${fill}" stroke="${stroke}" stroke-width="${sw}"`;
+    switch (s.type) {
+      case 'rect':
+        return `<rect x="${s.x}" y="${s.y}" width="${s.w}" height="${s.h}" rx="${s.rx}" ${f}/>`;
+      case 'ellipse':
+        return `<ellipse cx="${s.x + s.w / 2}" cy="${s.y + s.h / 2}" rx="${s.w / 2}" ry="${s.h / 2}" ${f}/>`;
+      case 'line':
+        return `<line x1="${s.x}" y1="${s.y}" x2="${s.x + s.w}" y2="${s.y + s.h}" stroke="${fill}" stroke-width="${Math.max(2, sw || 6)}" stroke-linecap="round"/>`;
+      case 'text':
+        return `<text x="${s.x}" y="${s.y + s.fs}" font-size="${s.fs}" font-family="Inter, Helvetica, Arial, sans-serif" font-weight="800" fill="${fill}" stroke="${stroke}" stroke-width="${sw}">${esc(s.text)}</text>`;
+    }
+    return '';
+  }
+
+  function filtersFor(s) {
+    const big = 'x="-50%" y="-50%" width="200%" height="200%"';
+    let out = `<linearGradient id="g${s.id}" x1="0" y1="0" x2="0" y2="1">` +
+      `<stop offset="0" stop-color="${s.fill}"/><stop offset="1" stop-color="${s.fill2}"/></linearGradient>`;
+
+    const sh = s.shadow;
+    out += `<filter id="sh${s.id}" ${big}><feDropShadow dx="${sh.dx}" dy="${sh.dy}" stdDeviation="${sh.blur / 2}" flood-color="${sh.color}" flood-opacity="${sh.a}"/></filter>`;
+
+    const i = s.inner;
+    out += `<filter id="in${s.id}" ${big}>` +
+      `<feOffset in="SourceAlpha" dx="${i.dist}" dy="${i.dist}" result="o"/>` +
+      `<feGaussianBlur in="o" stdDeviation="${i.blur / 2}" result="ob"/>` +
+      `<feComposite in="SourceAlpha" in2="ob" operator="arithmetic" k2="1" k3="-1" result="edge"/>` +
+      `<feFlood flood-color="${i.color}" flood-opacity="${i.a}" result="c"/>` +
+      `<feComposite in="c" in2="edge" operator="in" result="sh"/>` +
+      `<feComposite in="sh" in2="SourceAlpha" operator="in" result="shIn"/>` +
+      `<feMerge><feMergeNode in="SourceGraphic"/><feMergeNode in="shIn"/></feMerge></filter>`;
+
+    const b = s.bevel;
+    out += `<filter id="bv${s.id}" ${big}>` +
+      `<feGaussianBlur in="SourceAlpha" stdDeviation="${b.size}" result="blur"/>` +
+      `<feSpecularLighting in="blur" surfaceScale="${b.size * 2}" specularConstant="${b.light}" specularExponent="18" lighting-color="#ffffff" result="spec">` +
+      `<fePointLight x="${s.x - 150}" y="${s.y - 200}" z="260"/></feSpecularLighting>` +
+      `<feComposite in="spec" in2="SourceAlpha" operator="in" result="specIn"/>` +
+      `<feComposite in="SourceGraphic" in2="specIn" operator="arithmetic" k1="0" k2="1" k3="0.6" k4="0"/></filter>`;
+    return out;
+  }
+
+  function shapeMarkup(s) {
+    const fv = s.grad ? `url(#g${s.id})` : s.fill;
+    const stroke = s.stroke, sw = s.sw || 0;
+    let face = geom(s, fv, stroke, sw);
+    if (s.inner.on) face = `<g filter="url(#in${s.id})">${face}</g>`;
+    if (s.bevel.on) face = `<g filter="url(#bv${s.id})">${face}</g>`;
+
+    let body = '';
+    if (s.extrude.on) {
+      const a = s.extrude.angle * Math.PI / 180;
+      const d = Math.round(s.extrude.depth);
+      const sideFill = shade(s.grad ? s.fill : s.fill, 0.45);
+      const sideStroke = shade(stroke && stroke !== 'none' ? stroke : '#000000', 0.45);
+      for (let k = d; k >= 1; k--) {
+        const dx = (Math.cos(a) * k).toFixed(2), dy = (Math.sin(a) * k).toFixed(2);
+        body += `<g transform="translate(${dx} ${dy})">${geom(s, sideFill, sideStroke, sw)}</g>`;
+      }
+    }
+    body += face;
+    if (s.op !== 1) body = `<g opacity="${s.op}">${body}</g>`;
+    if (s.shadow.on) body = `<g filter="url(#sh${s.id})">${body}</g>`;
+    return `<g data-id="${s.id}">${body}</g>`;
+  }
+
+  // ---------- rendering ----------
+  function render() {
+    defs.innerHTML = shapes.map(filtersFor).join('');
+    content.innerHTML = `<rect width="${W}" height="${H}" fill="#ffffff"/>` + shapes.map(shapeMarkup).join('');
+  }
+
+  function renderUI() {
+    const s = find(selId);
+    if (!s) { ui.innerHTML = ''; return; }
+    const b = bbox(s), sw = 1 / zoom, hs = 9 / zoom;
+    let html = `<rect x="${b.x - 3 / zoom}" y="${b.y - 3 / zoom}" width="${b.w + 6 / zoom}" height="${b.h + 6 / zoom}" fill="none" stroke="#2d7ff9" stroke-width="${sw}" stroke-dasharray="${4 / zoom} ${3 / zoom}"/>`;
+    if (s.type !== 'text') {
+      html += `<rect data-handle="se" x="${b.x + b.w - hs / 2}" y="${b.y + b.h - hs / 2}" width="${hs}" height="${hs}" fill="#fff" stroke="#2d7ff9" stroke-width="${sw}" style="cursor:nwse-resize"/>`;
+    }
+    ui.innerHTML = html;
+  }
+
+  function renderLayers() {
+    const el = document.getElementById('layers');
+    el.innerHTML = '';
+    [...shapes].reverse().forEach(s => {
+      const d = document.createElement('div');
+      d.className = 'layer' + (s.id === selId ? ' on' : '');
+      const label = s.type === 'text' ? `“${s.text}”` : s.type;
+      d.textContent = label + (s.extrude.on ? '  · 3D' : '') + (s.shadow.on ? '  · shadow' : '');
+      d.onclick = () => { selId = s.id; refresh(); };
+      el.appendChild(d);
+    });
+  }
+
+  function getPath(o, p) { return p.split('.').reduce((a, k) => a == null ? undefined : a[k], o); }
+  function setPath(o, p, v) {
+    const k = p.split('.'); let t = o;
+    for (let i = 0; i < k.length - 1; i++) t = t[k[i]];
+    t[k[k.length - 1]] = v;
+  }
+
+  function updatePanel() {
+    const s = find(selId);
+    props.disabled = !s;
+    document.querySelectorAll('[data-only]').forEach(el => {
+      el.style.display = s && el.dataset.only === s.type ? '' : 'none';
+    });
+    document.querySelectorAll('[data-p]').forEach(el => {
+      if (!s) { if (el.type === 'checkbox') el.checked = false; return; }
+      const v = getPath(s, el.dataset.p);
+      if (el.type === 'checkbox') el.checked = !!v; else el.value = v;
+    });
+  }
+
+  function save() {
+    try { localStorage.setItem('illustrate-doc-v1', JSON.stringify(shapes)); } catch (e) {}
+  }
+
+  function refresh() {
+    render(); renderUI(); renderLayers(); updatePanel(); save();
+    document.getElementById('zoom-label').textContent = Math.round(zoom * 100) + '%';
+  }
+
+  function commit(before) {
+    if (before !== snap()) {
+      undoStack.push(before);
+      if (undoStack.length > 200) undoStack.shift();
+      redoStack = [];
+    }
+    refresh();
+  }
+
+  function undo() {
+    if (!undoStack.length) return;
+    redoStack.push(snap());
+    shapes = JSON.parse(undoStack.pop());
+    if (!find(selId)) selId = null;
+    refresh();
+  }
+  function redo() {
+    if (!redoStack.length) return;
+    undoStack.push(snap());
+    shapes = JSON.parse(redoStack.pop());
+    if (!find(selId)) selId = null;
+    refresh();
+  }
+
+  // ---------- pointer interaction ----------
+  function toSvg(e) {
+    const p = svg.createSVGPoint();
+    p.x = e.clientX; p.y = e.clientY;
+    return p.matrixTransform(svg.getScreenCTM().inverse());
+  }
+
+  svg.addEventListener('pointerdown', e => {
+    const p = toSvg(e);
+    const before = snap();
+
+    if (tool !== 'select') {
+      if (tool === 'text') {
+        const s = newShape('text', p.x, p.y, 0, 0);
+        s.x = p.x; s.y = p.y - s.fs;
+        shapes.push(s); selId = s.id; tool = 'select'; setActive();
+        commit(before);
+        return;
+      }
+      const s = newShape(tool, p.x, p.y, 0, 0);
+      shapes.push(s); selId = s.id;
+      drag = { mode: 'create', s, sx: p.x, sy: p.y, before };
+      svg.setPointerCapture(e.pointerId);
+      return;
+    }
+
+    const handle = e.target.dataset && e.target.dataset.handle;
+    const s = find(selId);
+    if (handle && s) {
+      drag = { mode: 'resize', s, sx: p.x, sy: p.y, ow: s.w, oh: s.h, before };
+    } else {
+      const g = e.target.closest && e.target.closest('[data-id]');
+      if (g) {
+        selId = g.dataset.id;
+        const hit = find(selId);
+        drag = { mode: 'move', s: hit, sx: p.x, sy: p.y, ox: hit.x, oy: hit.y, before };
+      } else {
+        selId = null;
+      }
+    }
+    svg.setPointerCapture(e.pointerId);
+    refresh();
+  });
+
+  svg.addEventListener('pointermove', e => {
+    if (!drag) return;
+    const p = toSvg(e), d = drag, s = d.s;
+    if (d.mode === 'create') {
+      if (s.type === 'line') { s.w = p.x - d.sx; s.h = p.y - d.sy; }
+      else {
+        const x0 = d.sx, y0 = d.sy;
+        s.x = Math.min(x0, p.x); s.y = Math.min(y0, p.y);
+        s.w = Math.abs(p.x - x0); s.h = Math.abs(p.y - y0);
+      }
+    } else if (d.mode === 'move') {
+      s.x = d.ox + (p.x - d.sx); s.y = d.oy + (p.y - d.sy);
+    } else if (d.mode === 'resize') {
+      s.w = Math.max(4, d.ow + (p.x - d.sx));
+      s.h = Math.max(4, d.oh + (p.y - d.sy));
+    }
+    render(); renderUI();
+  });
+
+  svg.addEventListener('pointerup', () => {
+    if (!drag) return;
+    const d = drag; drag = null;
+    if (d.mode === 'create') {
+      const s = d.s;
+      if (Math.abs(s.w) < 3 && Math.abs(s.h) < 3) {
+        s.w = s.type === 'line' ? 160 : 160;
+        s.h = s.type === 'line' ? 0 : 110;
+      }
+    }
+    commit(d.before);
+  });
+
+  svg.addEventListener('dblclick', e => {
+    const g = e.target.closest && e.target.closest('[data-id]');
+    const s = g && find(g.dataset.id);
+    if (s && s.type === 'text') {
+      const before = snap();
+      const t = prompt('Text', s.text);
+      if (t !== null) { s.text = t; commit(before); }
+    }
+  });
+
+  // ---------- properties panel ----------
+  document.querySelectorAll('[data-p]').forEach(el => {
+    const readVal = () => el.type === 'checkbox' ? el.checked
+      : (el.type === 'number' || el.type === 'range') ? parseFloat(el.value) : el.value;
+    el.addEventListener('focus', () => { panelBefore = snap(); });
+    el.addEventListener('input', () => {
+      const s = find(selId); if (!s) return;
+      if (panelBefore === null) panelBefore = snap();
+      const v = readVal();
+      if (typeof v === 'number' && Number.isNaN(v)) return;
+      setPath(s, el.dataset.p, v);
+      render(); renderUI(); save();
+    });
+    el.addEventListener('change', () => {
+      const before = panelBefore !== null ? panelBefore : snap();
+      panelBefore = null;
+      commit(before);
+    });
+  });
+
+  // ---------- layer / object actions ----------
+  function mutate(fn) {
+    const before = snap();
+    fn();
+    commit(before);
+  }
+  document.getElementById('btn-front').onclick = () => mutate(() => {
+    const i = shapes.findIndex(s => s.id === selId); if (i < 0) return;
+    shapes.push(shapes.splice(i, 1)[0]);
+  });
+  document.getElementById('btn-back').onclick = () => mutate(() => {
+    const i = shapes.findIndex(s => s.id === selId); if (i < 0) return;
+    shapes.unshift(shapes.splice(i, 1)[0]);
+  });
+  function duplicate() {
+    const s = find(selId); if (!s) return;
+    mutate(() => {
+      const c = JSON.parse(JSON.stringify(s));
+      c.id = rid(); c.x += 20; c.y += 20;
+      shapes.push(c); selId = c.id;
+    });
+  }
+  document.getElementById('btn-dup').onclick = duplicate;
+  function deleteSel() {
+    if (!find(selId)) return;
+    mutate(() => { shapes = shapes.filter(s => s.id !== selId); selId = null; });
+  }
+  document.getElementById('btn-del').onclick = deleteSel;
+
+  // ---------- toolbar ----------
+  function setActive() {
+    document.querySelectorAll('[data-tool]').forEach(b => b.classList.toggle('on', b.dataset.tool === tool));
+  }
+  document.querySelectorAll('[data-tool]').forEach(b => b.onclick = () => { tool = b.dataset.tool; setActive(); });
+
+  document.getElementById('btn-undo').onclick = undo;
+  document.getElementById('btn-redo').onclick = redo;
+
+  function setZoom(z) {
+    zoom = Math.min(3, Math.max(0.25, z));
+    svg.style.width = (W * zoom) + 'px';
+    svg.style.height = (H * zoom) + 'px';
+    refresh();
+  }
+  document.getElementById('btn-zoom-in').onclick = () => setZoom(zoom * 1.25);
+  document.getElementById('btn-zoom-out').onclick = () => setZoom(zoom / 1.25);
+
+  document.getElementById('btn-new').onclick = () => mutate(() => { shapes = []; selId = null; });
+
+  function download(name, blob) {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob); a.download = name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  }
+  function svgString() {
+    return `<svg xmlns="${NS}" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}"><defs>${defs.innerHTML}</defs>${content.innerHTML}</svg>`;
+  }
+  document.getElementById('btn-svg').onclick = () =>
+    download('illustrate.svg', new Blob([svgString()], { type: 'image/svg+xml' }));
+
+  document.getElementById('btn-png').onclick = () => {
+    const url = URL.createObjectURL(new Blob([svgString()], { type: 'image/svg+xml' }));
+    const img = new Image();
+    img.onload = () => {
+      const c = document.createElement('canvas');
+      c.width = W * 2; c.height = H * 2;
+      const ctx = c.getContext('2d');
+      ctx.scale(2, 2); ctx.drawImage(img, 0, 0, W, H);
+      c.toBlob(b => download('illustrate.png', b), 'image/png');
+      URL.revokeObjectURL(url);
+    };
+    img.src = url;
+  };
+
+  // ---------- keyboard ----------
+  document.addEventListener('keydown', e => {
+    if (e.target.matches('input, textarea')) return;
+    const mod = e.ctrlKey || e.metaKey;
+    const k = e.key.toLowerCase();
+    if (mod && k === 'z' && !e.shiftKey) { e.preventDefault(); undo(); return; }
+    if (mod && (k === 'y' || (k === 'z' && e.shiftKey))) { e.preventDefault(); redo(); return; }
+    if (mod && k === 'd') { e.preventDefault(); duplicate(); return; }
+    if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); deleteSel(); return; }
+    const tools = { v: 'select', r: 'rect', e: 'ellipse', l: 'line', t: 'text' };
+    if (!mod && tools[k]) { tool = tools[k]; setActive(); return; }
+    const arrows = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
+    if (arrows[e.key] && find(selId)) {
+      e.preventDefault();
+      const step = e.shiftKey ? 10 : 1;
+      mutate(() => { const s = find(selId); s.x += arrows[e.key][0] * step; s.y += arrows[e.key][1] * step; });
+    }
+  });
+
+  // ---------- demo scene ----------
+  function demo() {
+    const card = newShape('rect', 60, 80, 380, 260);
+    Object.assign(card, { fill: '#f5f7fb', rx: 28, stroke: '#d0d6e2', sw: 1 });
+    card.shadow = { on: true, dx: 0, dy: 18, blur: 40, color: '#1a2340', a: 0.28 };
+
+    const btn = newShape('rect', 120, 150, 260, 92);
+    Object.assign(btn, { fill: '#2d7ff9', fill2: '#1452c7', grad: true, rx: 46 });
+    btn.shadow = { on: true, dx: 6, dy: 14, blur: 18, color: '#0a1f55', a: 0.5 };
+    btn.inner = { on: true, dist: 3, blur: 8, color: '#ffffff', a: 0.55 };
+    btn.bevel = { on: true, size: 4, light: 1.1 };
+    btn.extrude = { on: true, depth: 14, angle: 60 };
+
+    const ball = newShape('ellipse', 620, 110, 220, 220);
+    Object.assign(ball, { fill: '#ffb347', fill2: '#ff5e62', grad: true });
+    ball.shadow = { on: true, dx: 14, dy: 22, blur: 30, color: '#000000', a: 0.4 };
+    ball.inner = { on: true, dist: 14, blur: 18, color: '#7a1f00', a: 0.45 };
+    ball.bevel = { on: true, size: 8, light: 1.2 };
+
+    const title = newShape('text', 120, 430, 0, 0);
+    Object.assign(title, { text: 'Illustrate', fs: 96, fill: '#ff5e62', fill2: '#ffb347', grad: true, stroke: '#ffffff', sw: 2 });
+    title.extrude = { on: true, depth: 22, angle: 35 };
+    title.shadow = { on: true, dx: 0, dy: 10, blur: 14, color: '#000000', a: 0.3 };
+
+    const cube = newShape('rect', 620, 400, 200, 160);
+    Object.assign(cube, { fill: '#3ddc97', rx: 16 });
+    cube.extrude = { on: true, depth: 40, angle: 300 };
+    cube.shadow = { on: true, dx: 10, dy: 16, blur: 20, color: '#000000', a: 0.35 };
+
+    shapes = [card, btn, ball, title, cube];
+    selId = null;
+    undoStack = []; redoStack = [];
+  }
+
+  // ---------- boot ----------
+  function load() {
+    try {
+      const saved = JSON.parse(localStorage.getItem('illustrate-doc-v1') || 'null');
+      if (Array.isArray(saved)) { shapes = saved; return; }
+    } catch (e) {}
+    demo();
+  }
+  load();
+  refresh();
+  setActive();
+})();
+</script>
+</body>
+</html>
