@@ -6,7 +6,18 @@
 <title>Illustrate — vector editor</title>
 <script src="https://cdn.jsdelivr.net/npm/paper@0.12.17/dist/paper-full.min.js"></script>
 <style>
-  :root { --bg:#1e1f23; --panel:#2a2c32; --line:#3a3d46; --text:#e6e8ee; --muted:#9aa0ad; --accent:#2d7ff9; }
+  /* Own palette: neutral dark workspace, docked panels, one blue accent */
+  :root { --bg:#262626; --panel:#2f2f2f; --line:#1c1c1c; --text:#d6d6d6; --muted:#8c8c8c; --accent:#3d8bfd; }
+  #ctrlbar { display:flex; align-items:center; gap:10px; height:40px; padding:0 12px; background:var(--panel); border-bottom:1px solid var(--line); font-size:12px; }
+  #ctrlbar label { display:flex; align-items:center; gap:4px; color:var(--muted); }
+  #ctrlbar input[type=color] { width:26px; height:22px; padding:0; border:1px solid #555; border-radius:3px; background:none; }
+  #ctrlbar input[type=number] { width:58px; padding:2px 4px; font:inherit; background:#1f1f1f; color:var(--text); border:1px solid #444; border-radius:3px; }
+  #ctrlbar input[type=range] { width:90px; }
+  #ctrlbar fieldset { border:none; padding:0; margin:0; display:flex; align-items:center; gap:10px; }
+  #ctrlbar fieldset:disabled { opacity:.35; }
+  #ctrlbar .muted { color:var(--muted); }
+  #doctab { display:inline-block; padding:6px 14px; background:#3a3a3a; border:1px solid var(--line); border-bottom:none; border-radius:6px 6px 0 0; font-size:12px; color:var(--text); margin:6px 0 0 40px; }
+  #canvas-wrap { padding:0 40px 40px; }
   * { box-sizing: border-box; }
   html, body { margin:0; height:100%; background:var(--bg); color:var(--text); font:13px/1.3 Inter, system-ui, Arial, sans-serif; overflow:hidden; }
   header { height:44px; display:flex; align-items:center; gap:8px; padding:0 12px; background:var(--panel); border-bottom:1px solid var(--line); }
@@ -61,6 +72,17 @@
   <button id="btn-svg">Export SVG</button>
   <button id="btn-png">Export PNG</button>
 </header>
+
+<div id="ctrlbar">
+  <span class="muted" id="ctrl-type">No selection</span>
+  <fieldset id="ctrl" disabled>
+    <label>Fill <input type="color" data-p="fill" title="Fill"></label>
+    <label>Stroke <input type="color" data-p="stroke" title="Stroke"></label>
+    <label>Width <input type="number" min="0" max="30" data-p="sw" title="Stroke width"></label>
+    <label>Opacity <input type="range" min="0" max="1" step="0.01" data-p="op" title="Opacity"></label>
+  </fieldset>
+</div>
+<div id="doctab">Untitled-1 @ <span id="doc-zoom">100%</span> (<span id="doc-mode">RGB</span>)</div>
 
 <main>
   <nav id="tools">
@@ -609,6 +631,10 @@
       const v = getPath(s, el.dataset.p);
       if (el.type === 'checkbox') el.checked = !!v; else if (v !== undefined) el.value = v;
     });
+    $('ctrl').disabled = !s;
+    $('ctrl-type').textContent = s ? (s.type === 'path' ? 'Path' : s.type[0].toUpperCase() + s.type.slice(1)) + (selIds.length > 1 ? ' (' + selIds.length + ' objects)' : '') : 'No selection';
+    $('doc-zoom').textContent = Math.round(zoom * 100) + '%';
+    $('doc-mode').textContent = colorMode;
     $('fill-rgb').style.display = colorMode === 'RGB' ? '' : 'none';
     $('fill-cmyk').style.display = colorMode === 'CMYK' ? '' : 'none';
     if (s && colorMode === 'CMYK') {
