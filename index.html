@@ -43,6 +43,15 @@
   #tools button:hover { background:#3a3a3a; }
   #tools button.on { background:#1f2a3d; border-color:var(--accent); color:#fff; }
   #stage { flex:1; overflow:auto; position:relative; background:#1b1b1b; }
+  #projmodal { position:fixed; inset:0; background:rgba(0,0,0,.55); display:none; align-items:center; justify-content:center; z-index:200; }
+  #projmodal .box { width:420px; max-height:70vh; display:flex; flex-direction:column; background:var(--panel); border:1px solid #444; border-radius:6px; padding:14px; box-shadow:0 12px 40px rgba(0,0,0,.6); }
+  #projmodal h3 { margin:0 0 8px; font-size:12px; color:#eee; letter-spacing:.4px; text-transform:uppercase; }
+  #projlist { overflow-y:auto; border:1px solid var(--line); border-radius:4px; min-height:80px; }
+  #projlist .prow { display:flex; align-items:center; gap:8px; padding:7px 10px; border-bottom:1px solid #3a3a3a; }
+  #projlist .prow:last-child { border-bottom:none; }
+  #projlist .pname { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:#e4e4e4; }
+  #projlist .pdate { color:var(--muted); font-size:11px; white-space:nowrap; }
+  #projlist .empty { padding:14px; color:var(--muted); }
   #statusbar { height:24px; flex:none; display:flex; align-items:center; gap:14px; padding:0 10px; background:#1f1f1f; border-top:1px solid var(--line); color:var(--muted); font-size:11px; }
   #statusbar b { color:#cfcfcf; font-weight:600; }
   #canvas-wrap { padding:40px; display:inline-block; min-width:100%; min-height:100%; }
@@ -100,7 +109,7 @@
     <label>Opacity <input type="range" min="0" max="1" step="0.01" data-p="op" title="Opacity"></label>
   </fieldset>
 </div>
-<div id="doctab">Untitled-1 @ <span id="doc-zoom">100%</span> (<span id="doc-mode">RGB</span>)</div>
+<div id="doctab"><span id="doc-name">Untitled-1</span> @ <span id="doc-zoom">100%</span> (<span id="doc-mode">RGB</span>)</div>
 
 <main>
   <nav id="tools">
@@ -271,6 +280,16 @@
     </p>
   </aside>
 </main>
+<div id="projmodal">
+  <div class="box">
+    <h3>Projects</h3>
+    <div id="projlist"></div>
+    <div class="row-btns" style="justify-content:flex-end">
+      <button id="proj-new">New project</button>
+      <button id="proj-close">Close</button>
+    </div>
+  </div>
+</div>
 <footer id="statusbar">
   <span>Zoom <b id="sb-zoom">100%</b></span>
   <span>Artboard <b id="sb-board">1</b></span>
@@ -685,7 +704,7 @@
     ensureDoc();
     pruneSelection();
     render(); renderUI(); renderObjects(); renderLayerList(); renderBoardList();
-    updatePanel(); updateButtons(); save();
+    updatePanel(); updateButtons(); save(); setDocName();
     $('zoom-label').textContent = Math.round(zoom * 100) + '%';
     $('sb-zoom').textContent = Math.round(zoom * 100) + '%';
   }
@@ -1224,7 +1243,7 @@
     stage.scrollLeft = cx - stage.clientWidth / 2 + 40;
     stage.scrollTop = cy - stage.clientHeight / 2 + 40;
   };
-  $('btn-new').onclick = () => mutate(() => { defaultDoc(); selIds = []; selId = null; });
+  $('btn-new').onclick = () => { projectName = null; savedDoc = ''; mutate(() => { defaultDoc(); selIds = []; selId = null; }); };
 
   function download(name, blob) {
     const a = document.createElement('a');
@@ -1268,6 +1287,9 @@
     File: [
       ['New', clickBtn('btn-new')],
       ['Demo scene', clickBtn('btn-demo')],
+      ['Save', () => saveProject()],
+      ['Save as…', saveAs],
+      ['Open…', openDialog],
       ['Export SVG', clickBtn('btn-svg')],
       ['Export PNG', clickBtn('btn-png')]
     ],
@@ -1364,6 +1386,7 @@
       else { select(null); refresh(); }
       return;
     }
+    if (mod && k === 's') { e.preventDefault(); saveProject(); return; }
     if (mod && k === 'z' && !e.shiftKey) { e.preventDefault(); undo(); return; }
     if (mod && (k === 'y' || (k === 'z' && e.shiftKey))) { e.preventDefault(); redo(); return; }
     if (mod && k === 'd') { e.preventDefault(); duplicate(); return; }
@@ -1426,6 +1449,94 @@
   }
 
   // ---------- boot ----------
+  // ----- Projects: saved as files in ./projects by server.js -----
+  let projectName = null, savedDoc = '';
+  const docStr = () => JSON.stringify({ shapes, layers, artboards });
+  function setDocName() {
+    const dirty = docStr() !== savedDoc ? ' •' : '';
+    $('doc-name').textContent = (projectName || 'Untitled-1') + dirty;
+  }
+  function message(t) { $('sb-msg').textContent = t; }
+  async function api(method, name, body) {
+    const url = '/api/projects' + (name ? '/' + encodeURIComponent(name) : '');
+    let r;
+    try {
+      r = await fetch(url, { method, headers: body ? { 'Content-Type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined });
+    } catch (e) {
+      throw new Error('open the editor with run.bat (http://localhost:3167) to save projects');
+    }
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(data.error || ('HTTP ' + r.status));
+    return data;
+  }
+  async function saveProject(name) {
+    name = name || projectName;
+    if (!name) return saveAs();
+    try {
+      await api('PUT', name, { shapes, layers, artboards });
+      projectName = name; savedDoc = docStr();
+      localStorage.setItem('illustrate-last', name);
+      setDocName(); message('Saved "' + name + '"');
+    } catch (e) { message('Save failed: ' + e.message); }
+  }
+  function saveAs() {
+    const entered = prompt('Project name (letters, numbers, spaces, - and _):', projectName || '');
+    const name = entered && entered.trim();
+    if (!name) return;
+    if (!/^[A-Za-z0-9 _-]{1,80}$/.test(name)) { message('Invalid project name'); return; }
+    saveProject(name);
+  }
+  async function openProject(name) {
+    try {
+      const d = await api('GET', name);
+      shapes = d.shapes; layers = d.layers || []; artboards = d.artboards || [];
+      undoStack = []; redoStack = []; selIds = []; selId = null;
+      projectName = name;
+      localStorage.setItem('illustrate-last', name);
+      refresh();
+      savedDoc = docStr(); setDocName();
+      message('Opened "' + name + '"');
+      return true;
+    } catch (e) { message('Open failed: ' + e.message); return false; }
+  }
+  async function openDialog() {
+    const modal = $('projmodal');
+    const listEl = $('projlist');
+    modal.style.display = 'flex';
+    listEl.innerHTML = '<div class="empty">Loading…</div>';
+    let list;
+    try { list = await api('GET'); }
+    catch (e) { listEl.innerHTML = '<div class="empty"></div>'; listEl.firstChild.textContent = e.message; return; }
+    if (!list.length) { listEl.innerHTML = '<div class="empty">No saved projects yet. Use File › Save.</div>'; return; }
+    listEl.innerHTML = '';
+    list.forEach(p => {
+      const row = document.createElement('div');
+      row.className = 'prow';
+      const nm = document.createElement('span');
+      nm.className = 'pname'; nm.textContent = p.name + (p.name === projectName ? '  (open)' : '');
+      const dt = document.createElement('span');
+      dt.className = 'pdate'; dt.textContent = new Date(p.modified).toLocaleString();
+      const open = document.createElement('button'); open.textContent = 'Open';
+      open.onclick = async () => { if (await openProject(p.name)) closeDialog(); };
+      const del = document.createElement('button'); del.textContent = 'Delete';
+      del.onclick = async () => {
+        if (!confirm('Delete project "' + p.name + '"? This cannot be undone.')) return;
+        try {
+          await api('DELETE', p.name);
+          if (p.name === projectName) { projectName = null; savedDoc = ''; setDocName(); }
+          message('Deleted "' + p.name + '"');
+          openDialog();
+        } catch (e) { message('Delete failed: ' + e.message); }
+      };
+      row.append(nm, dt, open, del);
+      listEl.appendChild(row);
+    });
+  }
+  function closeDialog() { $('projmodal').style.display = 'none'; }
+  $('proj-close').onclick = closeDialog;
+  $('proj-new').onclick = () => { closeDialog(); $('btn-new').click(); };
+  $('projmodal').onclick = e => { if (e.target.id === 'projmodal') closeDialog(); };
+
   function load() {
     defaultDoc();
     try {
@@ -1440,6 +1551,8 @@
   load();
   refresh();
   setTool('select');
+  const lastProject = localStorage.getItem('illustrate-last');
+  if (lastProject) openProject(lastProject);
 })();
 </script>
 </body>

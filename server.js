@@ -17,8 +17,75 @@ const TYPES = {
   '.txt': 'text/plain; charset=utf-8'
 };
 
+// ---- Projects: each project is one JSON file in ./projects ----
+const PROJECTS = path.join(ROOT, 'projects');
+const NAME_RE = /^[A-Za-z0-9 _-]{1,80}$/;
+fs.mkdirSync(PROJECTS, { recursive: true });
+
+function sendJson(res, code, obj) {
+  res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-cache' });
+  res.end(JSON.stringify(obj));
+}
+
+function handleProjects(req, res, urlPath) {
+  const rest = urlPath.slice('/api/projects'.length); // '' or '/<name>'
+  if (rest === '' || rest === '/') {
+    if (req.method !== 'GET') { sendJson(res, 405, { error: 'Method not allowed' }); return; }
+    fs.readdir(PROJECTS, (err, files) => {
+      if (err) { sendJson(res, 500, { error: 'Cannot read projects folder' }); return; }
+      const list = files.filter(f => f.endsWith('.json')).map(f => {
+        const st = fs.statSync(path.join(PROJECTS, f));
+        return { name: f.slice(0, -5), modified: st.mtime.toISOString() };
+      }).sort((a, b) => b.modified.localeCompare(a.modified));
+      sendJson(res, 200, list);
+    });
+    return;
+  }
+  const name = rest.slice(1);
+  if (!NAME_RE.test(name)) { sendJson(res, 400, { error: 'Invalid project name' }); return; }
+  const file = path.join(PROJECTS, name + '.json');
+
+  if (req.method === 'GET') {
+    fs.readFile(file, 'utf8', (err, data) => {
+      if (err) { sendJson(res, 404, { error: 'Project not found' }); return; }
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-cache' });
+      res.end(data);
+    });
+    return;
+  }
+  if (req.method === 'PUT') {
+    let body = '';
+    req.on('data', chunk => { body += chunk; if (body.length > 20 * 1024 * 1024) req.destroy(); });
+    req.on('end', () => {
+      try {
+        const doc = JSON.parse(body);
+        if (!doc || !Array.isArray(doc.shapes)) throw new Error('bad doc');
+        fs.writeFile(file, JSON.stringify(doc), err => {
+          if (err) sendJson(res, 500, { error: 'Could not save' });
+          else sendJson(res, 200, { ok: true, name });
+        });
+      } catch (e) {
+        sendJson(res, 400, { error: 'Invalid project data' });
+      }
+    });
+    return;
+  }
+  if (req.method === 'DELETE') {
+    fs.unlink(file, err => {
+      if (err) sendJson(res, 404, { error: 'Project not found' });
+      else sendJson(res, 200, { ok: true });
+    });
+    return;
+  }
+  sendJson(res, 405, { error: 'Method not allowed' });
+}
+
 const server = http.createServer((req, res) => {
   let urlPath = decodeURIComponent((req.url || '/').split('?')[0]);
+  if (urlPath === '/api/projects' || urlPath.startsWith('/api/projects/')) {
+    handleProjects(req, res, urlPath);
+    return;
+  }
   if (urlPath === '/') urlPath = '/index.html';
   const filePath = path.normalize(path.join(ROOT, urlPath));
 
