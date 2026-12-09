@@ -24,6 +24,12 @@
   #menubar .brand { font-weight:700; color:#eee; margin-right:10px; letter-spacing:.2px; }
   #menubar .menu { padding:3px 8px; color:#bdbdbd; border-radius:3px; cursor:default; }
   #menubar .menu:hover { background:#333; color:#fff; }
+  #menubar .menu.open { background:#3a3a3a; color:#fff; }
+  #menudrop { position:fixed; display:none; min-width:200px; background:#2b2b2b; border:1px solid #444; border-radius:4px; padding:4px 0; box-shadow:0 8px 24px rgba(0,0,0,.5); z-index:100; }
+  #menudrop div { padding:5px 22px 5px 14px; color:#dcdcdc; cursor:pointer; white-space:nowrap; }
+  #menudrop div:hover { background:var(--accent); color:#fff; }
+  #menudrop div.dis { opacity:.4; cursor:default; }
+  #menudrop div.dis:hover { background:none; color:#dcdcdc; }
   #menubar .spacer { flex:1; }
   #menubar .tools-right { display:flex; align-items:center; gap:4px; }
   button, select { background:#333; color:var(--text); border:1px solid #3c3c3c; border-radius:3px; padding:3px 8px; cursor:pointer; font:inherit; }
@@ -66,7 +72,7 @@
 <body>
 <nav id="menubar">
   <span class="brand">Illustrate</span>
-  <span class="menu">File</span><span class="menu">Edit</span><span class="menu">Object</span><span class="menu">Type</span><span class="menu">Select</span><span class="menu">Effect</span><span class="menu">View</span><span class="menu">Window</span><span class="menu">Help</span>
+  <span class="menu" data-menu="File">File</span><span class="menu" data-menu="Edit">Edit</span><span class="menu" data-menu="Object">Object</span><span class="menu" data-menu="Type">Type</span><span class="menu" data-menu="Select">Select</span><span class="menu" data-menu="Effect">Effect</span><span class="menu" data-menu="View">View</span><span class="menu" data-menu="Window">Window</span><span class="menu" data-menu="Help">Help</span>
   <span class="spacer"></span>
   <div class="tools-right">
     <button id="btn-new" title="New document">New</button>
@@ -1249,6 +1255,105 @@
   };
 
   // ---------- keyboard ----------
+  // ----- Menu bar: each item runs an existing action -----
+  function selectAll() {
+    const ids = shapes.filter(s => isSelectable(s)).map(s => s.id);
+    if (!ids.length) return;
+    select(ids[0], false);
+    ids.slice(1).forEach(id => select(id, true));
+    refresh();
+  }
+  const clickBtn = id => () => { const el = $(id); if (el && !el.disabled) el.click(); };
+  const MENUS = {
+    File: [
+      ['New', clickBtn('btn-new')],
+      ['Demo scene', clickBtn('btn-demo')],
+      ['Export SVG', clickBtn('btn-svg')],
+      ['Export PNG', clickBtn('btn-png')]
+    ],
+    Edit: [
+      ['Undo', clickBtn('btn-undo')],
+      ['Redo', clickBtn('btn-redo')],
+      ['Duplicate', clickBtn('btn-dup')],
+      ['Delete', clickBtn('btn-del')],
+      ['Select all', selectAll]
+    ],
+    Object: [
+      ['Bring to front', clickBtn('btn-front')],
+      ['Send to back', clickBtn('btn-back')],
+      ['Make clipping mask', clickBtn('btn-clip')],
+      ['Release clipping mask', clickBtn('btn-release')],
+      ['Distribute along path', clickBtn('btn-distribute')]
+    ],
+    Type: [
+      ['Text tool', () => setTool('text')]
+    ],
+    Select: [
+      ['All', selectAll],
+      ['Deselect', () => { select(null); refresh(); }],
+      ['Magic wand tool', () => setTool('wand')],
+      ['Lasso tool', () => setTool('lasso')]
+    ],
+    Effect: [
+      ['Pathfinder: Unite', clickBtn('pf-unite')],
+      ['Pathfinder: Minus front', clickBtn('pf-minus')],
+      ['Pathfinder: Intersect', clickBtn('pf-intersect')],
+      ['Pathfinder: Exclude', clickBtn('pf-exclude')],
+      ['Pathfinder: Divide', clickBtn('pf-divide')]
+    ],
+    View: [
+      ['Zoom in', clickBtn('btn-zoom-in')],
+      ['Zoom out', clickBtn('btn-zoom-out')],
+      ['Fit artboard', clickBtn('btn-fit')]
+    ],
+    Window: [
+      ['Selection tool', () => setTool('select')],
+      ['Direct selection tool', () => setTool('direct')],
+      ['Rectangle tool', () => setTool('rect')],
+      ['Ellipse tool', () => setTool('ellipse')],
+      ['Pen tool', () => setTool('pen')],
+      ['Brush tool', () => setTool('brush')]
+    ],
+    Help: [
+      ['Keys: Esc deselects, Ctrl+Z undo, Enter finishes a pen path', () => alert('Esc: deselect or cancel pen\nEnter: finish open pen path\nCtrl+Z / Ctrl+Shift+Z: undo / redo')]
+    ]
+  };
+  const drop = document.createElement('div');
+  drop.id = 'menudrop';
+  document.body.appendChild(drop);
+  let openMenu = null;
+  function closeMenu() {
+    drop.style.display = 'none';
+    document.querySelectorAll('#menubar .menu').forEach(m => m.classList.remove('open'));
+    openMenu = null;
+  }
+  function showMenu(name, anchor) {
+    drop.innerHTML = '';
+    MENUS[name].forEach(([label, fn]) => {
+      const d = document.createElement('div');
+      d.textContent = label;
+      d.onclick = () => { closeMenu(); fn(); refresh(); };
+      drop.appendChild(d);
+    });
+    const r = anchor.getBoundingClientRect();
+    drop.style.left = r.left + 'px';
+    drop.style.top = r.bottom + 'px';
+    drop.style.display = 'block';
+    anchor.classList.add('open');
+    openMenu = name;
+  }
+  document.querySelectorAll('#menubar .menu').forEach(m => {
+    m.onclick = e => {
+      e.stopPropagation();
+      if (openMenu === m.dataset.menu) closeMenu();
+      else showMenu(m.dataset.menu, m);
+    };
+    m.onmouseenter = () => { if (openMenu && openMenu !== m.dataset.menu) showMenu(m.dataset.menu, m); };
+  });
+  document.addEventListener('pointerdown', e => {
+    if (openMenu && !drop.contains(e.target) && !e.target.closest('#menubar')) closeMenu();
+  }, true);
+
   document.addEventListener('keydown', e => {
     if (e.target.matches('input, textarea, select')) return;
     const mod = e.ctrlKey || e.metaKey;
