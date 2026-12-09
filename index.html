@@ -17,20 +17,28 @@
   #ctrlbar fieldset:disabled { opacity:.35; }
   #ctrlbar .muted { color:var(--muted); }
   #doctab { display:inline-block; padding:6px 14px; background:#3a3a3a; border:1px solid var(--line); border-bottom:none; border-radius:6px 6px 0 0; font-size:12px; color:var(--text); margin:6px 0 0 40px; }
-  #canvas-wrap { padding:0 40px 40px; }
   * { box-sizing: border-box; }
-  html, body { margin:0; height:100%; background:var(--bg); color:var(--text); font:13px/1.3 Inter, system-ui, Arial, sans-serif; overflow:hidden; }
-  header { height:44px; display:flex; align-items:center; gap:8px; padding:0 12px; background:var(--panel); border-bottom:1px solid var(--line); }
-  header .brand { font-weight:700; margin-right:12px; letter-spacing:.3px; }
-  button, select { background:#363943; color:var(--text); border:1px solid var(--line); border-radius:6px; padding:5px 9px; cursor:pointer; font:inherit; }
-  button:hover { background:#444852; }
-  button.on { background:var(--accent); border-color:var(--accent); }
-  button:disabled { opacity:.4; cursor:default; background:#363943; }
-  .sep { width:1px; height:22px; background:var(--line); margin:0 4px; }
-  main { display:flex; height:calc(100% - 44px); }
-  #tools { width:52px; background:var(--panel); border-right:1px solid var(--line); display:flex; flex-direction:column; gap:6px; padding:8px 6px; overflow-y:auto; }
-  #tools button { width:40px; height:40px; padding:0; font-size:15px; }
-  #stage { flex:1; overflow:auto; position:relative; background:#16171a; }
+  html, body { margin:0; height:100%; background:var(--bg); color:var(--text); font:12px/1.3 Inter, system-ui, Arial, sans-serif; overflow:hidden; }
+  body { display:flex; flex-direction:column; }
+  #menubar { height:28px; flex:none; display:flex; align-items:center; gap:2px; padding:0 8px; background:#1f1f1f; border-bottom:1px solid var(--line); }
+  #menubar .brand { font-weight:700; color:#eee; margin-right:10px; letter-spacing:.2px; }
+  #menubar .menu { padding:3px 8px; color:#bdbdbd; border-radius:3px; cursor:default; }
+  #menubar .menu:hover { background:#333; color:#fff; }
+  #menubar .spacer { flex:1; }
+  #menubar .tools-right { display:flex; align-items:center; gap:4px; }
+  button, select { background:#333; color:var(--text); border:1px solid #3c3c3c; border-radius:3px; padding:3px 8px; cursor:pointer; font:inherit; }
+  button:hover { background:#3d3d3d; }
+  button.on { background:var(--accent); border-color:var(--accent); color:#fff; }
+  button:disabled { opacity:.4; cursor:default; background:#333; }
+  .sep { width:1px; height:18px; background:#3c3c3c; margin:0 4px; }
+  main { display:flex; flex:1; min-height:0; }
+  #tools { width:50px; flex:none; background:var(--panel); border-right:1px solid var(--line); display:grid; grid-template-columns:1fr 1fr; grid-auto-rows:34px; gap:2px; align-content:start; padding:6px 4px; overflow-y:auto; }
+  #tools button { width:100%; height:100%; padding:0; font-size:14px; background:transparent; border:1px solid transparent; color:#cfcfcf; }
+  #tools button:hover { background:#3a3a3a; }
+  #tools button.on { background:#1f2a3d; border-color:var(--accent); color:#fff; }
+  #stage { flex:1; overflow:auto; position:relative; background:#1b1b1b; }
+  #statusbar { height:24px; flex:none; display:flex; align-items:center; gap:14px; padding:0 10px; background:#1f1f1f; border-top:1px solid var(--line); color:var(--muted); font-size:11px; }
+  #statusbar b { color:#cfcfcf; font-weight:600; }
   #canvas-wrap { padding:40px; display:inline-block; min-width:100%; min-height:100%; }
   #art { background:#2a2c32; box-shadow:0 10px 40px rgba(0,0,0,.5); display:block; user-select:none; touch-action:none; }
   aside { width:300px; background:var(--panel); border-left:1px solid var(--line); overflow-y:auto; padding:10px 12px 40px; }
@@ -56,22 +64,26 @@
 </style>
 </head>
 <body>
-<header>
+<nav id="menubar">
   <span class="brand">Illustrate</span>
-  <button id="btn-new">New</button>
-  <button id="btn-demo">Demo scene</button>
-  <span class="sep"></span>
-  <button id="btn-undo" title="Undo (Ctrl+Z)">Undo</button>
-  <button id="btn-redo" title="Redo (Ctrl+Shift+Z)">Redo</button>
-  <span class="sep"></span>
-  <button id="btn-zoom-out">−</button>
-  <span id="zoom-label" style="min-width:48px;text-align:center">100%</span>
-  <button id="btn-zoom-in">+</button>
-  <button id="btn-fit" title="Fit active artboard">Fit</button>
-  <span class="sep"></span>
-  <button id="btn-svg">Export SVG</button>
-  <button id="btn-png">Export PNG</button>
-</header>
+  <span class="menu">File</span><span class="menu">Edit</span><span class="menu">Object</span><span class="menu">Type</span><span class="menu">Select</span><span class="menu">Effect</span><span class="menu">View</span><span class="menu">Window</span><span class="menu">Help</span>
+  <span class="spacer"></span>
+  <div class="tools-right">
+    <button id="btn-new" title="New document">New</button>
+    <button id="btn-demo">Demo scene</button>
+    <span class="sep"></span>
+    <button id="btn-undo" title="Undo (Ctrl+Z)">Undo</button>
+    <button id="btn-redo" title="Redo (Ctrl+Shift+Z)">Redo</button>
+    <span class="sep"></span>
+    <button id="btn-zoom-out" title="Zoom out">−</button>
+    <span id="zoom-label" style="min-width:44px;text-align:center">100%</span>
+    <button id="btn-zoom-in" title="Zoom in">+</button>
+    <button id="btn-fit" title="Fit active artboard">Fit</button>
+    <span class="sep"></span>
+    <button id="btn-svg">Export SVG</button>
+    <button id="btn-png">Export PNG</button>
+  </div>
+</nav>
 
 <div id="ctrlbar">
   <span class="muted" id="ctrl-type">No selection</span>
@@ -253,6 +265,12 @@
     </p>
   </aside>
 </main>
+<footer id="statusbar">
+  <span>Zoom <b id="sb-zoom">100%</b></span>
+  <span>Artboard <b id="sb-board">1</b></span>
+  <span>Tool <b id="sb-tool">Selection</b></span>
+  <span id="sb-msg" style="margin-left:auto">Ready</span>
+</footer>
 
 <script>
 (() => {
@@ -663,6 +681,7 @@
     render(); renderUI(); renderObjects(); renderLayerList(); renderBoardList();
     updatePanel(); updateButtons(); save();
     $('zoom-label').textContent = Math.round(zoom * 100) + '%';
+    $('sb-zoom').textContent = Math.round(zoom * 100) + '%';
   }
 
   function commit(before) {
@@ -1176,6 +1195,7 @@
   // ---------- toolbar ----------
   function setTool(t) {
     tool = t;
+    $('sb-tool').textContent = (document.querySelector('[data-tool="' + t + '"]') || {}).title?.split(' (')[0].split(' –')[0] || t;
     if (penNodes.length && t !== 'pen') { penNodes = []; penHover = null; }
     document.querySelectorAll('[data-tool]').forEach(b => b.classList.toggle('on', b.dataset.tool === tool));
     renderUI();
