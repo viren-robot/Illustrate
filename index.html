@@ -127,6 +127,8 @@
     <button data-tool="brush" title="Pencil / brush (B)">✎</button>
     <button data-tool="text" title="Text (T)">T</button>
     <button data-tool="shapebuilder" title="Shape Builder: drag across regions to merge, Alt-drag to delete, click to fill (M)">⊕</button>
+    <button data-tool="width" title="Width tool: click a path to add a width point, drag to change it (Shift+W)">≋</button>
+    <button data-tool="bucket" title="Live Paint bucket: click a Live Paint region to fill it (K)">◍</button>
   </nav>
 
   <div id="stage">
@@ -474,7 +476,10 @@
     const fv = s.grad ? `url(#g${s.id})` : s.fill;
     const stroke = s.stroke, sw = s.sw || 0;
     let face;
-    if (s.type === 'path' && s.brush === 'bristle') {
+    if (s.type === 'path' && s.widths && s.widths.length) {
+      // variable-width stroke: filled outline built from the width points
+      face = `<path data-id="${s.id}" d="${widthD(s)}" fill="${widthColor(s)}" stroke="none"/>`;
+    } else if (s.type === 'path' && s.brush === 'bristle') {
       // several thin, jittered strokes give a dry-brush look
       face = [-2, -1, 0, 1, 2].map(j =>
         `<g transform="translate(${(j * sw * 0.45).toFixed(2)} ${((j * j % 3) * 0.6).toFixed(2)})" opacity="0.55">${geom(s, 'none', stroke, Math.max(1, sw * 0.45))}</g>`
@@ -515,7 +520,7 @@
   }
 
   const layerOf = s => layers.find(l => l.id === s.layer) || layers[0];
-  const isSelectable = s => layerOf(s).visible && !layerOf(s).locked && !s.isMask;
+  const isSelectable = s => layerOf(s).visible && !layerOf(s).locked && !s.isMask && !s.lpHidden;
 
   // ---------- rendering ----------
   function render() {
@@ -528,7 +533,7 @@
       `<rect x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}" fill="#ffffff" data-artboard="${b.id}"/>` +
       `<text x="${b.x}" y="${b.y - 10}" font-size="14" font-family="Inter, Arial, sans-serif" fill="#9aa0ad" data-artboard="${b.id}" style="cursor:pointer">${esc(b.name)}</text>`
     ).join('');
-    content.innerHTML = shapes.filter(s => !s.isMask && layerOf(s).visible).map(shapeMarkup).join('');
+    content.innerHTML = shapes.filter(s => !s.isMask && !s.lpHidden && layerOf(s).visible).map(shapeMarkup).join('');
     setViewBox();
   }
 
@@ -571,6 +576,11 @@
         h += `<path d="${pieceD(q.item)}" fill="${fill}" stroke="#2d7ff9" stroke-opacity=".7" stroke-width="${1 / z}" pointer-events="none"/>`;
       });
     }
+    if (tool === 'width' && s && s.type === 'path' && s.widths && s.widths.length) h += widthHandles(s);
+    if (tool === 'bucket' && bucketHover) {
+      const face = find(bucketHover);
+      if (face) h += `<path d="${nodesToD(face.nodes, face.closed)}" fill="rgba(45,127,249,.25)" stroke="#2d7ff9" stroke-width="${1 / z}" pointer-events="none"/>`;
+    }
     if (tool === 'direct' && s && s.type === 'path') h += nodeHandles(s.nodes);
     if (penNodes.length) {
       let d = nodesToD(penNodes, false);
@@ -590,6 +600,7 @@
     const el = $('layers');
     el.innerHTML = '';
     [...shapes].reverse().forEach(s => {
+      if (s.lpHidden) return;
       if (s.isMask && !shapes.some(o => o.clipGroup === s.clipGroup && o !== s)) return;
       const d = document.createElement('div');
       d.className = 'layer' + (selIds.includes(s.id) ? ' on' : '');
@@ -869,6 +880,13 @@
     const before = snap();
 
     if (tool === 'shapebuilder') { sbDown(e, p, before); return; }
+    if (tool === 'width') { widthDown(e, p, before); return; }
+    if (tool === 'bucket') {
+      const g = e.target.closest && e.target.closest('[data-id]');
+      const s = g && find(g.dataset.id);
+      if (!s || !s.lpGroup) { message('Click a Live Paint region'); return; }
+      bucketFill(s); return;
+    }
     if (tool === 'pen') {
       if (penNodes.length > 1 && dist(p, penNodes[0]) < 8 / zoom) { finishPen(true); return; }
       penNodes.push({ x: p.x, y: p.y, in: null, out: null });
@@ -912,6 +930,14 @@
 
   svg.addEventListener('pointermove', e => {
     const p = toSvg(e);
+    if (tool === 'width' && drag && drag.mode === 'wpt') { widthMove(p); return; }
+    if (tool === 'bucket') {
+      const g = e.target.closest && e.target.closest('[data-id]');
+      const s = g && find(g.dataset.id);
+      const h = s && s.lpGroup ? s.id : null;
+      if (h !== bucketHover) { bucketHover = h; renderUI(); }
+      return;
+    }
     if (tool === 'shapebuilder') {
       if (drag && drag.mode === 'sb') { sbMove(p); return; }
       if (!drag && sbEnsure()) {
@@ -974,6 +1000,7 @@
     if (!drag) return;
     const d = drag; drag = null;
     if (d.mode === 'sb') { sbFinish(d); return; }
+    if (d.mode === 'wpt') { commit(d.before); return; }
     guides = [];
     if (d.mode === 'pen') {
       const n = d.n;
@@ -1343,7 +1370,9 @@
       ['Radial repeat…', radialRepeat],
       ['Mirror copy (horizontal)', () => mirrorCopy('h')],
       ['Mirror copy (vertical)', () => mirrorCopy('v')],
-      ['Blend two shapes…', blendTwo]
+      ['Blend two shapes…', blendTwo],
+      ['Make Live Paint', makeLivePaint],
+      ['Release Live Paint', releaseLivePaint]
     ],
     Type: [
       ['Text tool', () => setTool('text')]
@@ -1374,7 +1403,9 @@
       ['Ellipse tool', () => setTool('ellipse')],
       ['Pen tool', () => setTool('pen')],
       ['Brush tool', () => setTool('brush')],
-      ['Shape Builder tool', () => setTool('shapebuilder')]
+      ['Shape Builder tool', () => setTool('shapebuilder')],
+      ['Width tool', () => setTool('width')],
+      ['Live Paint bucket', () => setTool('bucket')]
     ],
     Help: [
       ['Keys: Esc deselects, Ctrl+Z undo, Enter finishes a pen path', () => alert('Esc: deselect or cancel pen\nEnter: finish open pen path\nCtrl+Z / Ctrl+Shift+Z: undo / redo')]
@@ -1432,7 +1463,8 @@
     if (mod && k === 'd') { e.preventDefault(); duplicate(); return; }
     if (mod && e.code === 'Digit7') { e.preventDefault(); e.altKey ? releaseClip() : makeClip(); return; }
     if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); deleteSel(); return; }
-    const tools = { v: 'select', a: 'direct', w: 'wand', q: 'lasso', r: 'rect', e: 'ellipse', g: 'polygon', l: 'line', p: 'pen', b: 'brush', t: 'text', m: 'shapebuilder' };
+    const tools = { v: 'select', a: 'direct', w: 'wand', q: 'lasso', r: 'rect', e: 'ellipse', g: 'polygon', l: 'line', p: 'pen', b: 'brush', t: 'text', m: 'shapebuilder', k: 'bucket' };
+    if (!mod && e.shiftKey && k === 'w') { setTool('width'); return; }
     if (!mod && tools[k]) { setTool(tools[k]); return; }
     const arrows = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
     if (arrows[e.key] && selIds.length) {
@@ -1497,9 +1529,10 @@
   };
   const validHex = hex => typeof hex === 'string' && /^#[0-9a-f]{6}$/i.test(hex);
   const layerOfShape = s => layers.find(l => l.id === s.layer) || { name: '0', visible: true };
-  function visibleShapes() { return shapes.filter(s => layerOfShape(s).visible !== false && !s.isMask); }
+  function visibleShapes() { return shapes.filter(s => layerOfShape(s).visible !== false && !s.isMask && !s.lpHidden); }
   // Geometry as Bezier nodes in document coordinates (text has no outline here)
   function docParts(s) {
+    if (s.type === 'path' && s.widths && s.widths.length) return widthParts(s);
     if (s.type === 'line') return [{ nodes: [{ x: s.x, y: s.y, in: null, out: null }, { x: s.x + s.w, y: s.y + s.h, in: null, out: null }], closed: false }];
     const item = toPaper(s);
     if (!item) return [];
@@ -1549,11 +1582,12 @@
     });
     return out;
   }
-  const strokeOn = s => validHex(s.stroke) && s.sw > 0;
+  const strokeOn = s => !(s.widths && s.widths.length) && validHex(s.stroke) && s.sw > 0;
+  const paintHex = s => (s.widths && s.widths.length) ? widthColor(s) : s.fill;
   function pdfShapeOps(s, T) {
     const parts = docParts(s);
     if (!parts.length) return '';
-    const [r, g, b] = rgbOf(s.fill).map(fmtN);
+    const [r, g, b] = rgbOf(paintHex(s)).map(fmtN);
     let ops = `${r} ${g} ${b} rg\n`;
     if (strokeOn(s)) { const [sr, sg, sb] = rgbOf(s.stroke).map(fmtN); ops += `${sr} ${sg} ${sb} RG\n${fmtN(s.sw)} w\n`; }
     return ops + pdfPathOps(parts, T) + (strokeOn(s) ? 'B\n' : 'f\n');
@@ -1561,7 +1595,7 @@
   function psShapeOps(s, T) {
     const parts = docParts(s);
     if (!parts.length) return '';
-    const [r, g, b] = rgbOf(s.fill).map(fmtN);
+    const [r, g, b] = rgbOf(paintHex(s)).map(fmtN);
     let ops = `newpath\n${psPathOps(parts, T)}${r} ${g} ${b} setrgbcolor\nfill\n`;
     if (strokeOn(s)) {
       const [sr, sg, sb] = rgbOf(s.stroke).map(fmtN);
@@ -1796,6 +1830,128 @@
     message('Blend: ' + m + ' intermediate shape(s) added');
   }
 
+  // ----- Width tool: variable-width strokes from width points along a path -----
+  const widthColor = s => validHex(s.stroke) ? s.stroke : (validHex(s.fill) ? s.fill : '#000000');
+  function widthAt(s, t) {
+    const ws = (s.widths || []).slice().sort((a, b) => a.t - b.t);
+    if (!ws.length) return s.sw > 0 ? s.sw : 1;
+    if (t <= ws[0].t) return ws[0].w;
+    if (t >= ws[ws.length - 1].t) return ws[ws.length - 1].w;
+    for (let i = 1; i < ws.length; i++) {
+      if (t <= ws[i].t) {
+        const a = ws[i - 1], b = ws[i];
+        return a.w + (b.w - a.w) * ((t - a.t) / (b.t - a.t || 1));
+      }
+    }
+    return ws[ws.length - 1].w;
+  }
+  // Outline of the variable-width stroke as Bezier-free polygons (one ring for open paths, two for closed)
+  function widthParts(s) {
+    const item = toPaper(s); if (!item) return [];
+    const L = item.length, closed = !!item.closed;
+    if (!(L > 0)) { item.remove(); return []; }
+    const N = Math.max(12, Math.min(600, Math.round(L / 3)));
+    const left = [], right = [];
+    for (let i = 0; i <= N; i++) {
+      const off = (i / N) * L;
+      const p = item.getPointAt(off), nrm = item.getNormalAt(off);
+      const w = widthAt(s, off / L) / 2;
+      left.push({ x: p.x + nrm.x * w, y: p.y + nrm.y * w });
+      right.push({ x: p.x - nrm.x * w, y: p.y - nrm.y * w });
+    }
+    item.remove();
+    const nodes = pts => pts.map(q => ({ x: q.x, y: q.y, in: null, out: null }));
+    if (closed) return [
+      { nodes: nodes(left.slice(0, -1)), closed: true },
+      { nodes: nodes(right.slice(0, -1).reverse()), closed: true }
+    ];
+    return [{ nodes: nodes(left.concat(right.slice().reverse())), closed: true }];
+  }
+  function widthD(s) {
+    return widthParts(s).map(part => part.nodes.map((n, i) => (i ? 'L' : 'M') + fmtN(n.x) + ' ' + fmtN(n.y)).join(' ') + ' Z').join(' ');
+  }
+  let wdrag = null;
+  function widthDown(e, p, before) {
+    const handle = e.target.dataset && e.target.dataset.wpt;
+    let s = find(selId);
+    const g = e.target.closest && e.target.closest('[data-id]');
+    if (g && (!s || g.dataset.id !== s.id)) { select(g.dataset.id, false); s = find(selId); }
+    if (!s || s.type !== 'path' || !s.closed && s.nodes.length < 2) { message('Select a path, then drag along it'); return; }
+    const item = toPaper(s); if (!item) return;
+    const L = item.length;
+    s.widths = s.widths || [];
+    let idx;
+    if (handle !== undefined) {
+      idx = +handle;
+    } else {
+      const loc = item.getNearestLocation(new paper.Point(p.x, p.y));
+      const t = loc.offset / L;
+      s.widths.push({ t, w: widthAt(s, t) });
+      idx = s.widths.length - 1;
+    }
+    item.remove();
+    drag = { mode: 'wpt', s, idx, before };
+    svg.setPointerCapture(e.pointerId);
+    refresh();
+  }
+  function widthMove(p) {
+    const { s, idx } = drag;
+    const item = toPaper(s); if (!item) return;
+    const pt = item.getPointAt(s.widths[idx].t * item.length);
+    item.remove();
+    s.widths[idx].w = Math.max(0.5, 2 * Math.hypot(p.x - pt.x, p.y - pt.y));
+    refresh();
+  }
+  function widthHandles(s) {
+    const item = toPaper(s); if (!item) return '';
+    const z = zoom; let h = '';
+    s.widths.forEach((wp, i) => {
+      const pt = item.getPointAt(wp.t * item.length);
+      h += `<circle data-wpt="${i}" cx="${pt.x}" cy="${pt.y}" r="${5 / z}" fill="#fff" stroke="#2d7ff9" stroke-width="${1.5 / z}" style="cursor:ew-resize"/>`;
+    });
+    item.remove();
+    return h;
+  }
+
+  // ----- Live Paint: regions of overlapping shapes, coloured with the bucket; sources are hidden, not cut -----
+  let bucketHover = null;
+  function makeLivePaint() {
+    const srcs = shapes.filter(s => selIds.includes(s.id) && !s.lpHidden && !s.isMask && !s.clipGroup &&
+      ['rect', 'ellipse', 'polygon', 'path'].includes(s.type) && (s.type !== 'path' || (s.closed && !(s.widths && s.widths.length))));
+    if (srcs.length < 2) { message('Select two or more overlapping closed shapes'); return; }
+    if (!paperReady()) return;
+    const savedSel = selIds;
+    selIds = srcs.map(s => s.id);
+    const built = sbBuild('live');
+    selIds = savedSel;
+    if (!built) { message('Those shapes do not form regions'); return; }
+    const before = snap();
+    const gid = rid();
+    const faces = built.pieces.flatMap(q => fromPaper(q.item).map(part => pathShape(q.src, part, { lpGroup: gid })));
+    built.pieces.forEach(q => q.item.remove());
+    srcs.forEach(s => { s.lpHidden = gid; });
+    shapes.push(...faces);
+    selIds = faces.map(f => f.id); selId = faces[faces.length - 1] ? faces[faces.length - 1].id : null;
+    commit(before);
+    message('Live Paint: ' + faces.length + ' region(s). Use the bucket (K) to colour them.');
+  }
+  function releaseLivePaint() {
+    const gids = new Set(selIds.map(find).filter(s => s && s.lpGroup).map(s => s.lpGroup));
+    if (!gids.size) { message('Select a Live Paint region first'); return; }
+    const before = snap();
+    shapes = shapes.filter(s => !(s.lpGroup && gids.has(s.lpGroup)));
+    const restored = [];
+    shapes.forEach(s => { if (s.lpHidden && gids.has(s.lpHidden)) { delete s.lpHidden; restored.push(s.id); } });
+    selIds = restored; selId = restored[restored.length - 1] || null;
+    commit(before);
+    message('Live Paint released: ' + restored.length + ' original shape(s) restored');
+  }
+  function bucketFill(s) {
+    const fill = (document.querySelector('#ctrl input[data-p="fill"]') || {}).value || '#4f8cff';
+    mutate(() => { s.fill = fill; });
+    message('Painted region');
+  }
+
   // ----- Actions: record menu steps, replay them later -----
   const ACTION_CONTROL = ['Start recording action', 'Stop recording action', 'Play action…'];
   let recording = null;   // { name, steps: [[menu, label]] }
@@ -1912,7 +2068,7 @@
   }
 
   // ----- Shape Builder (Paper.js regions) and Offset path (Clipper.js) -----
-  const GEOM_KEYS = ['id', 'type', 'x', 'y', 'w', 'h', 'nodes', 'closed', 'isMask', 'clipGroup', 'sides', 'star', 'ratio', 'text', 'brush'];
+  const GEOM_KEYS = ['id', 'type', 'x', 'y', 'w', 'h', 'nodes', 'closed', 'isMask', 'clipGroup', 'sides', 'star', 'ratio', 'text', 'brush', 'widths', 'lpHidden', 'lpGroup'];
   function styleFrom(src) { const base = clone(src); GEOM_KEYS.forEach(k => delete base[k]); return base; }
   function pathShape(src, part, extra) {
     return { ...styleFrom(src), ...(extra || {}), id: rid(), type: 'path', nodes: part.nodes, closed: part.closed, x: 0, y: 0, w: 0, h: 0, layer: src.layer };
