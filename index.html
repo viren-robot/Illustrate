@@ -7,6 +7,7 @@
 <script src="vendor/paper-full.min.js"></script>
 <script src="vendor/clipper.js"></script>
 <script src="vendor/imagetracer.js"></script>
+<script src="vendor/opentype.min.js"></script>
 <style>
   /* Own palette: neutral dark workspace, docked panels, one blue accent */
   :root { --bg:#021734; --panel:#06213f; --line:#34667b; --text:#e8f4fa; --muted:#37a0c6; --accent:#00abfe; }
@@ -380,14 +381,22 @@
   }
 
   // ---------- geometry ----------
+  // a node flagged sub:true starts a new contour (used by text outlines, so holes stay holes)
+  function nodeRuns(nodes) {
+    const runs = [];
+    nodes.forEach((n, i) => { if (i === 0 || n.sub) runs.push([]); runs[runs.length - 1].push(n); });
+    return runs;
+  }
   function nodesToD(nodes, closed) {
     if (!nodes.length) return '';
     const f = p => `${p.x.toFixed(2)} ${p.y.toFixed(2)}`;
     const seg = (a, b) => ` C${f(a.out || a)} ${f(b.in || b)} ${f(b)}`;
-    let d = `M${f(nodes[0])}`;
-    for (let i = 1; i < nodes.length; i++) d += seg(nodes[i - 1], nodes[i]);
-    if (closed && nodes.length > 2) d += seg(nodes[nodes.length - 1], nodes[0]) + ' Z';
-    return d;
+    return nodeRuns(nodes).map(run => {
+      let d = `M${f(run[0])}`;
+      for (let i = 1; i < run.length; i++) d += seg(run[i - 1], run[i]);
+      if (closed && run.length > 2) d += seg(run[run.length - 1], run[0]) + ' Z';
+      return d;
+    }).join(' ');
   }
   function polyPoints(s) {
     const cx = s.x + s.w / 2, cy = s.y + s.h / 2, rx = s.w / 2, ry = s.h / 2, n = s.sides || 5;
@@ -418,7 +427,7 @@
   function moveTo(o, c, dx, dy) {
     if (o.type === 'path') {
       const sh = p => ({ x: p.x + dx, y: p.y + dy });
-      o.nodes = c.nodes.map(n => ({ ...sh(n), in: n.in ? sh(n.in) : null, out: n.out ? sh(n.out) : null }));
+      o.nodes = c.nodes.map(n => ({ ...sh(n), sub: n.sub, in: n.in ? sh(n.in) : null, out: n.out ? sh(n.out) : null }));
     } else { o.x = c.x + dx; o.y = c.y + dy; }
   }
 
@@ -1106,7 +1115,7 @@
       const copies = sel.map(s => {
         const c = clone(s);
         c.id = rid();
-        if (c.type === 'path') c.nodes = c.nodes.map(n => ({ x: n.x + 20, y: n.y + 20, in: n.in && { x: n.in.x + 20, y: n.in.y + 20 }, out: n.out && { x: n.out.x + 20, y: n.out.y + 20 } }));
+        if (c.type === 'path') c.nodes = c.nodes.map(n => ({ x: n.x + 20, y: n.y + 20, sub: n.sub, in: n.in && { x: n.in.x + 20, y: n.in.y + 20 }, out: n.out && { x: n.out.x + 20, y: n.out.y + 20 } }));
         else { c.x += 20; c.y += 20; }
         c.isMask = false; c.clipGroup = null;
         return c;
@@ -1188,11 +1197,16 @@
       p.closed = true; return p;
     }
     if (s.type === 'path') {
-      const segs = s.nodes.map(n => new paper.Segment(
-        new paper.Point(n.x, n.y),
-        n.in ? new paper.Point(n.in.x - n.x, n.in.y - n.y) : undefined,
-        n.out ? new paper.Point(n.out.x - n.x, n.out.y - n.y) : undefined));
-      const p = new paper.Path({ segments: segs }); p.closed = !!s.closed; return p;
+      const mk = run => {
+        const segs = run.map(n => new paper.Segment(
+          new paper.Point(n.x, n.y),
+          n.in ? new paper.Point(n.in.x - n.x, n.in.y - n.y) : undefined,
+          n.out ? new paper.Point(n.out.x - n.x, n.out.y - n.y) : undefined));
+        const p = new paper.Path({ segments: segs }); p.closed = !!s.closed; return p;
+      };
+      const runs = nodeRuns(s.nodes);
+      if (runs.length === 1) return mk(runs[0]);
+      return new paper.CompoundPath({ children: runs.map(mk), fillRule: 'nonzero' });
     }
     return null;
   }
@@ -1332,6 +1346,161 @@
     refresh();
   }
   const clickBtn = id => () => { const el = $(id); if (el && !el.disabled) el.click(); };
+  // ---------- Typography (opentype.js + bundled DejaVu Sans) ----------
+  // Text is turned into outlines here. Glyphs are looked up one character at a time and
+  // kerned from the font's kern table; opentype's GSUB shaping is not used because this
+  // font's contextual substitutions are not supported by the library.
+  let FONT = null, typeKern = true;
+  const fontReady = (async () => {
+    try {
+      if (!window.opentype) throw new Error('opentype.js did not load');
+      const res = await fetch('vendor/fonts/DejaVuSans.ttf');
+      if (!res.ok) throw new Error('font file missing');
+      FONT = opentype.parse(await res.arrayBuffer());
+    } catch (e) { console.warn('Typography unavailable:', e.message); }
+    return FONT;
+  })();
+  async function needFont() {
+    await fontReady;
+    if (!FONT) { message('Type tools need the bundled font. Run the app with run.bat (localhost), not by opening the file directly.'); return false; }
+    return true;
+  }
+  const selShapes = () => selIds.map(find).filter(Boolean);
+  // glyph origins along one line (no kerning when turned off), with letter spacing
+  function glyphRun(text, fs, ls) {
+    const k = fs / FONT.unitsPerEm, items = [], chars = [...text];
+    const gl = chars.map(c => FONT.charToGlyph(c));
+    let x = 0;
+    gl.forEach((g, i) => {
+      items.push({ g, x });
+      let adv = g.advanceWidth * k;
+      if (typeKern && i < gl.length - 1) adv += (FONT.kerningPairs[g.index + ',' + gl[i + 1].index] || 0) * k;
+      x += adv + (ls || 0);
+    });
+    return { items, width: x };
+  }
+  // Convert one glyph's commands into node-format contours, mapping each point with mapPt
+  function glyphParts(cmds, mapPt) {
+    let d = '';
+    const f = (x, y) => { const p = mapPt(x, y); return p.x.toFixed(3) + ' ' + p.y.toFixed(3); };
+    cmds.forEach(c => {
+      if (c.type === 'M' || c.type === 'L') d += `${c.type} ${f(c.x, c.y)} `;
+      else if (c.type === 'Q') d += `Q ${f(c.x1, c.y1)} ${f(c.x, c.y)} `;
+      else if (c.type === 'C') d += `C ${f(c.x1, c.y1)} ${f(c.x2, c.y2)} ${f(c.x, c.y)} `;
+      else if (c.type === 'Z') d += 'Z ';
+    });
+    return svgPathToNodes(d).filter(p => p.nodes.length > 1).map(p => ({ closed: true, nodes: p.nodes }));
+  }
+  // Outline a string. place(originX) returns a point mapper for a glyph at that origin;
+  // maxX (optional) drops glyphs that start beyond it (used for type on a path).
+  function outlineParts(text, fs, ls, place, maxX = Infinity) {
+    const parts = [];
+    glyphRun(text, fs, ls).items.forEach(({ g, x }) => {
+      if (x > maxX) return;
+      const cmds = g.getPath(0, 0, fs).commands;
+      if (cmds.length) glyphParts(cmds, place(x)).forEach(p => parts.push(p));
+    });
+    return parts;
+  }
+  // all contours in one node list; holes keep their winding so the fill rule cuts them out
+  const joinParts = parts => parts.flatMap(p => p.nodes.map((n, i) => (i === 0 ? { ...n, sub: true } : n)));
+  const straightPlace = (x0, base) => ox => (px, py) => ({ x: x0 + ox + px, y: base + py });
+  function alongPlace(item, len) {
+    return ox => (px, py) => {
+      const u = Math.min(len, Math.max(0, ox + px));
+      const b = item.getPointAt(u), t = item.getTangentAt(u), h = -py;
+      return { x: b.x + t.y * h, y: b.y - t.x * h };
+    };
+  }
+  function wrapLines(text, fs, ls, maxW) {
+    const lines = []; let cur = '';
+    text.split(/\s+/).filter(Boolean).forEach(w => {
+      const t = cur ? cur + ' ' + w : w;
+      if (cur && glyphRun(t, fs, ls).width > maxW) { lines.push(cur); cur = w; } else cur = t;
+    });
+    if (cur) lines.push(cur);
+    return lines;
+  }
+  // replace a text shape with a path shape that keeps its colours, effects and layer
+  function outlineShape(s, nodes) {
+    const p = { ...s, id: rid(), type: 'path', nodes, closed: true };
+    delete p.text; delete p.fs; delete p.font; delete p.weight; delete p.ls;
+    return p;
+  }
+  function swapShape(oldS, newS) {
+    const i = shapes.indexOf(oldS);
+    shapes.splice(i, 1, newS);
+    return newS;
+  }
+  const textSel = () => selShapes().filter(s => s.type === 'text');
+
+  async function createOutlines() {
+    if (!await needFont()) return;
+    const texts = textSel();
+    if (!texts.length) return message('Select one or more text objects first');
+    mutate(() => {
+      const ids = texts.map(s => {
+        const nodes = joinParts(outlineParts(s.text, s.fs, s.ls, straightPlace(s.x, s.y + s.fs)));
+        return swapShape(s, outlineShape(s, nodes)).id;
+      });
+      selIds = ids; selId = ids[0];
+    });
+    message(`Created outlines for ${texts.length} text object${texts.length > 1 ? 's' : ''}`);
+  }
+
+  async function typeOnPath() {
+    if (!await needFont()) return;
+    const sel = selShapes();
+    const txt = sel.find(s => s.type === 'text');
+    const pth = sel.find(s => s.type === 'path' && s !== txt);
+    if (!txt || !pth) return message('Select one text object and one path (shift-click both)');
+    const item = toPaper(pth);
+    if (!item) return message('Paper.js is still loading, try again');
+    const len = item.length;
+    const dropped = glyphRun(txt.text, txt.fs, txt.ls).items.filter(i => i.x > len).length;
+    const nodes = joinParts(outlineParts(txt.text, txt.fs, txt.ls, alongPlace(item, len), len));
+    item.remove();
+    if (!nodes.length) return message('Nothing to place on that path');
+    mutate(() => {
+      const made = outlineShape(txt, nodes);
+      swapShape(txt, made);
+      selIds = [made.id]; selId = made.id;
+    });
+    message(dropped ? `Text placed on path; ${dropped} character(s) ran past the end and were left out` : 'Text placed on path');
+  }
+
+  async function areaType() {
+    if (!await needFont()) return;
+    const sel = selShapes();
+    const txt = sel.find(s => s.type === 'text');
+    const frame = sel.find(s => s !== txt && (s.type !== 'path' || s.closed));
+    if (!txt || !frame) return message('Select a text object and a closed shape (shift-click both)');
+    const b = bbox(frame);
+    const lh = txt.fs * 1.2;
+    const lines = wrapLines(txt.text, txt.fs, txt.ls, b.w);
+    let parts = [], placed = 0;
+    lines.forEach((ln, k) => {
+      const base = b.y + txt.fs + k * lh;
+      if (base > b.y + b.h) return;
+      outlineParts(ln, txt.fs, txt.ls, straightPlace(b.x, base)).forEach(p => parts.push(p));
+      placed++;
+    });
+    const nodes = joinParts(parts);
+    if (!nodes.length) return message('Text does not fit in the shape');
+    mutate(() => {
+      const made = outlineShape(txt, nodes);
+      swapShape(txt, made);
+      selIds = [made.id]; selId = made.id;
+    });
+    const over = lines.length - placed;
+    message(over ? `Area type: ${over} line(s) did not fit in the shape and were left out` : `Area type: ${placed} line(s) placed in the shape`);
+  }
+
+  function toggleKerning() {
+    typeKern = !typeKern;
+    message('Kerning ' + (typeKern ? 'on' : 'off') + ' (applies to outlines created from now on)');
+  }
+
   const MENUS = {
     File: [
       ['New', clickBtn('btn-new')],
@@ -1375,7 +1544,11 @@
       ['Release Live Paint', releaseLivePaint]
     ],
     Type: [
-      ['Text tool', () => setTool('text')]
+      ['Text tool', () => setTool('text')],
+      ['Create outlines', createOutlines],
+      ['Type on a path…', typeOnPath],
+      ['Area type in shape', areaType],
+      ['Toggle kerning', toggleKerning]
     ],
     Select: [
       ['All', selectAll],
@@ -1737,7 +1910,7 @@
     c.id = rid(); c.isMask = false; delete c.clipGroup;
     if (s.type === 'path') {
       c.nodes = s.nodes.map(n => ({
-        x: n.x + dx, y: n.y + dy,
+        x: n.x + dx, y: n.y + dy, sub: n.sub,
         in: n.in ? { x: n.in.x + dx, y: n.in.y + dy } : null,
         out: n.out ? { x: n.out.x + dx, y: n.out.y + dy } : null
       }));
