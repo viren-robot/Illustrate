@@ -9,59 +9,59 @@
 <script src="vendor/imagetracer.js"></script>
 <style>
   /* Own palette: neutral dark workspace, docked panels, one blue accent */
-  :root { --bg:#262626; --panel:#2f2f2f; --line:#1c1c1c; --text:#d6d6d6; --muted:#8c8c8c; --accent:#3d8bfd; }
+  :root { --bg:#021734; --panel:#06213f; --line:#34667b; --text:#e8f4fa; --muted:#37a0c6; --accent:#00abfe; }
   #ctrlbar { display:flex; align-items:center; gap:10px; height:40px; padding:0 12px; background:var(--panel); border-bottom:1px solid var(--line); font-size:12px; }
   #ctrlbar label { display:flex; align-items:center; gap:4px; color:var(--muted); }
-  #ctrlbar input[type=color] { width:26px; height:22px; padding:0; border:1px solid #555; border-radius:3px; background:none; }
-  #ctrlbar input[type=number] { width:58px; padding:2px 4px; font:inherit; background:#1f1f1f; color:var(--text); border:1px solid #444; border-radius:3px; }
+  #ctrlbar input[type=color] { width:26px; height:22px; padding:0; border:1px solid #37a0c6; border-radius:3px; background:none; }
+  #ctrlbar input[type=number] { width:58px; padding:2px 4px; font:inherit; background:#021734; color:var(--text); border:1px solid #34667b; border-radius:3px; }
   #ctrlbar input[type=range] { width:90px; }
   #ctrlbar fieldset { border:none; padding:0; margin:0; display:flex; align-items:center; gap:10px; }
   #ctrlbar fieldset:disabled { opacity:.35; }
   #ctrlbar .muted { color:var(--muted); }
-  #doctab { display:inline-block; padding:6px 14px; background:#3a3a3a; border:1px solid var(--line); border-bottom:none; border-radius:6px 6px 0 0; font-size:12px; color:var(--text); margin:6px 0 0 40px; }
+  #doctab { display:inline-block; padding:6px 14px; background:#11355e; border:1px solid var(--line); border-bottom:none; border-radius:6px 6px 0 0; font-size:12px; color:var(--text); margin:6px 0 0 40px; }
   * { box-sizing: border-box; }
   html, body { margin:0; height:100%; background:var(--bg); color:var(--text); font:12px/1.3 Inter, system-ui, Arial, sans-serif; overflow:hidden; }
   body { display:flex; flex-direction:column; }
-  #menubar { height:28px; flex:none; display:flex; align-items:center; gap:2px; padding:0 8px; background:#1f1f1f; border-bottom:1px solid var(--line); }
-  #menubar .brand { font-weight:700; color:#eee; margin-right:10px; letter-spacing:.2px; }
-  #menubar .menu { padding:3px 8px; color:#bdbdbd; border-radius:3px; cursor:default; }
-  #menubar .menu:hover { background:#333; color:#fff; }
-  #menubar .menu.open { background:#3a3a3a; color:#fff; }
-  #menudrop { position:fixed; display:none; min-width:200px; background:#2b2b2b; border:1px solid #444; border-radius:4px; padding:4px 0; box-shadow:0 8px 24px rgba(0,0,0,.5); z-index:100; }
-  #menudrop div { padding:5px 22px 5px 14px; color:#dcdcdc; cursor:pointer; white-space:nowrap; }
-  #menudrop div:hover { background:var(--accent); color:#fff; }
+  #menubar { height:28px; flex:none; display:flex; align-items:center; gap:2px; padding:0 8px; background:#021734; border-bottom:1px solid var(--line); }
+  #menubar .brand { font-weight:700; color:#fe9901; margin-right:10px; letter-spacing:.2px; }
+  #menubar .menu { padding:3px 8px; color:#bfdcea; border-radius:3px; cursor:default; }
+  #menubar .menu:hover { background:#0c2d52; color:#ffffff; }
+  #menubar .menu.open { background:#11355e; color:#ffffff; }
+  #menudrop { position:fixed; display:none; min-width:200px; background:#06213f; border:1px solid #34667b; border-radius:4px; padding:4px 0; box-shadow:0 8px 24px rgba(0,0,0,.5); z-index:100; }
+  #menudrop div { padding:5px 22px 5px 14px; color:#e8f4fa; cursor:pointer; white-space:nowrap; }
+  #menudrop div:hover { background:var(--accent); color:#ffffff; }
   #menudrop div.dis { opacity:.4; cursor:default; }
-  #menudrop div.dis:hover { background:none; color:#dcdcdc; }
+  #menudrop div.dis:hover { background:none; color:#e8f4fa; }
   #menubar .spacer { flex:1; }
   #menubar .tools-right { display:flex; align-items:center; gap:4px; }
-  button, select { background:#333; color:var(--text); border:1px solid #3c3c3c; border-radius:3px; padding:3px 8px; cursor:pointer; font:inherit; }
-  button:hover { background:#3d3d3d; }
-  button.on { background:var(--accent); border-color:var(--accent); color:#fff; }
-  button:disabled { opacity:.4; cursor:default; background:#333; }
-  .sep { width:1px; height:18px; background:#3c3c3c; margin:0 4px; }
+  button, select { background:#0c2d52; color:var(--text); border:1px solid #34667b; border-radius:3px; padding:3px 8px; cursor:pointer; font:inherit; }
+  button:hover { background:#11355e; }
+  button.on { background:var(--accent); border-color:var(--accent); color:#ffffff; }
+  button:disabled { opacity:.4; cursor:default; background:#0c2d52; }
+  .sep { width:1px; height:18px; background:#34667b; margin:0 4px; }
   main { display:flex; flex:1; min-height:0; }
   #tools { width:50px; flex:none; background:var(--panel); border-right:1px solid var(--line); display:grid; grid-template-columns:1fr 1fr; grid-auto-rows:34px; gap:2px; align-content:start; padding:6px 4px; overflow-y:auto; }
-  #tools button { width:100%; height:100%; padding:0; font-size:14px; background:transparent; border:1px solid transparent; color:#cfcfcf; }
-  #tools button:hover { background:#3a3a3a; }
-  #tools button.on { background:#1f2a3d; border-color:var(--accent); color:#fff; }
-  #stage { flex:1; overflow:auto; position:relative; background:#1b1b1b; }
+  #tools button { width:100%; height:100%; padding:0; font-size:14px; background:transparent; border:1px solid transparent; color:#e8f4fa; }
+  #tools button:hover { background:#11355e; }
+  #tools button.on { background:#0c2d52; border-color:var(--accent); color:#ffffff; }
+  #stage { flex:1; overflow:auto; position:relative; background:#021734; }
   #projmodal { position:fixed; inset:0; background:rgba(0,0,0,.55); display:none; align-items:center; justify-content:center; z-index:200; }
-  #projmodal .box { width:420px; max-height:70vh; display:flex; flex-direction:column; background:var(--panel); border:1px solid #444; border-radius:6px; padding:14px; box-shadow:0 12px 40px rgba(0,0,0,.6); }
-  #projmodal h3 { margin:0 0 8px; font-size:12px; color:#eee; letter-spacing:.4px; text-transform:uppercase; }
+  #projmodal .box { width:420px; max-height:70vh; display:flex; flex-direction:column; background:var(--panel); border:1px solid #34667b; border-radius:6px; padding:14px; box-shadow:0 12px 40px rgba(0,0,0,.6); }
+  #projmodal h3 { margin:0 0 8px; font-size:12px; color:#f4fbff; letter-spacing:.4px; text-transform:uppercase; }
   #projlist { overflow-y:auto; border:1px solid var(--line); border-radius:4px; min-height:80px; }
-  #projlist .prow { display:flex; align-items:center; gap:8px; padding:7px 10px; border-bottom:1px solid #3a3a3a; }
+  #projlist .prow { display:flex; align-items:center; gap:8px; padding:7px 10px; border-bottom:1px solid #11355e; }
   #projlist .prow:last-child { border-bottom:none; }
-  #projlist .pname { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:#e4e4e4; }
+  #projlist .pname { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:#e8f4fa; }
   #projlist .pdate { color:var(--muted); font-size:11px; white-space:nowrap; }
   #projlist .empty { padding:14px; color:var(--muted); }
-  #statusbar { height:24px; flex:none; display:flex; align-items:center; gap:14px; padding:0 10px; background:#1f1f1f; border-top:1px solid var(--line); color:var(--muted); font-size:11px; }
-  #statusbar b { color:#cfcfcf; font-weight:600; }
+  #statusbar { height:24px; flex:none; display:flex; align-items:center; gap:14px; padding:0 10px; background:#021734; border-top:1px solid var(--line); color:var(--muted); font-size:11px; }
+  #statusbar b { color:#e8f4fa; font-weight:600; }
   #canvas-wrap { padding:40px; display:inline-block; min-width:100%; min-height:100%; }
   #art { background:#2a2c32; box-shadow:0 10px 40px rgba(0,0,0,.5); display:block; user-select:none; touch-action:none; }
   aside { width:300px; background:var(--panel); border-left:1px solid var(--line); overflow-y:auto; padding:10px 12px 40px; }
   aside h3 { margin:14px 0 6px; font-size:11px; text-transform:uppercase; letter-spacing:.8px; color:var(--muted); }
   label.row { display:grid; grid-template-columns: 96px 1fr; align-items:center; gap:8px; margin:5px 0; }
-  label.row input[type=number], label.row input[type=text], label.row select, input[type=number], input[type=text], select { width:100%; background:#1b1c20; color:var(--text); border:1px solid var(--line); border-radius:5px; padding:4px 6px; font:inherit; }
+  label.row input[type=number], label.row input[type=text], label.row select, input[type=number], input[type=text], select { width:100%; background:#021734; color:var(--text); border:1px solid var(--line); border-radius:5px; padding:4px 6px; font:inherit; }
   input[type=color] { width:100%; height:26px; border:none; background:none; padding:0; }
   input[type=range] { width:100%; }
   fieldset { border:none; padding:0; margin:0; min-width:0; }
@@ -70,14 +70,14 @@
   .row-btns { display:flex; gap:6px; flex-wrap:wrap; margin-top:6px; }
   .list { border:1px solid var(--line); border-radius:6px; padding:4px; max-height:180px; overflow-y:auto; }
   .layer { padding:5px 8px; border-radius:5px; cursor:pointer; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; display:flex; align-items:center; gap:6px; }
-  .layer:hover { background:#353843; }
+  .layer:hover { background:#11355e; }
   .layer.on { background:var(--accent); }
   .layer input { flex:1; min-width:0; padding:2px 4px; font-size:12px; }
   .layer .ic { cursor:pointer; width:16px; text-align:center; }
   .stoprow { display:grid; grid-template-columns: 34px 1fr 22px; gap:6px; align-items:center; margin:4px 0; }
   .stoprow input[type=color] { height:24px; }
   .hint { color:var(--muted); font-size:12px; margin:6px 0; line-height:1.5; }
-  kbd { background:#363943; border-radius:3px; padding:0 4px; font-size:11px; }
+  kbd { background:#0c2d52; border-radius:3px; padding:0 4px; font-size:11px; }
 </style>
 </head>
 <body>
@@ -550,9 +550,9 @@
     const z = zoom, hs = 8 / z;
     let h = '';
     nodes.forEach((n, i) => {
-      if (n.in) h += `<line x1="${n.x}" y1="${n.y}" x2="${n.in.x}" y2="${n.in.y}" stroke="#2d7ff9" stroke-width="${1 / z}" pointer-events="none"/><circle cx="${n.in.x}" cy="${n.in.y}" r="${3.5 / z}" fill="#fff" stroke="#2d7ff9" stroke-width="${1 / z}" data-node="${i}" data-hand="in" style="cursor:move"/>`;
-      if (n.out) h += `<line x1="${n.x}" y1="${n.y}" x2="${n.out.x}" y2="${n.out.y}" stroke="#2d7ff9" stroke-width="${1 / z}" pointer-events="none"/><circle cx="${n.out.x}" cy="${n.out.y}" r="${3.5 / z}" fill="#fff" stroke="#2d7ff9" stroke-width="${1 / z}" data-node="${i}" data-hand="out" style="cursor:move"/>`;
-      h += `<rect x="${n.x - hs / 2}" y="${n.y - hs / 2}" width="${hs}" height="${hs}" fill="#fff" stroke="#2d7ff9" stroke-width="${1 / z}" data-node="${i}" style="cursor:move"/>`;
+      if (n.in) h += `<line x1="${n.x}" y1="${n.y}" x2="${n.in.x}" y2="${n.in.y}" stroke="#00abfe" stroke-width="${1 / z}" pointer-events="none"/><circle cx="${n.in.x}" cy="${n.in.y}" r="${3.5 / z}" fill="#fff" stroke="#00abfe" stroke-width="${1 / z}" data-node="${i}" data-hand="in" style="cursor:move"/>`;
+      if (n.out) h += `<line x1="${n.x}" y1="${n.y}" x2="${n.out.x}" y2="${n.out.y}" stroke="#00abfe" stroke-width="${1 / z}" pointer-events="none"/><circle cx="${n.out.x}" cy="${n.out.y}" r="${3.5 / z}" fill="#fff" stroke="#00abfe" stroke-width="${1 / z}" data-node="${i}" data-hand="out" style="cursor:move"/>`;
+      h += `<rect x="${n.x - hs / 2}" y="${n.y - hs / 2}" width="${hs}" height="${hs}" fill="#fff" stroke="#00abfe" stroke-width="${1 / z}" data-node="${i}" style="cursor:move"/>`;
     });
     return h;
   }
@@ -562,37 +562,37 @@
     let h = '';
     selIds.map(find).filter(Boolean).forEach(o => {
       const b = bbox(o);
-      h += `<rect x="${b.x - 3 / z}" y="${b.y - 3 / z}" width="${b.w + 6 / z}" height="${b.h + 6 / z}" fill="none" stroke="#2d7ff9" stroke-width="${1 / z}" stroke-dasharray="${4 / z} ${3 / z}" pointer-events="none"/>`;
+      h += `<rect x="${b.x - 3 / z}" y="${b.y - 3 / z}" width="${b.w + 6 / z}" height="${b.h + 6 / z}" fill="none" stroke="#00abfe" stroke-width="${1 / z}" stroke-dasharray="${4 / z} ${3 / z}" pointer-events="none"/>`;
     });
     const s = find(selId);
     if (s && selIds.length === 1 && ['rect', 'ellipse', 'polygon'].includes(s.type)) {
       const b = bbox(s), hs = 9 / z;
-      h += `<rect data-handle="se" x="${b.x + b.w - hs / 2}" y="${b.y + b.h - hs / 2}" width="${hs}" height="${hs}" fill="#fff" stroke="#2d7ff9" stroke-width="${1 / z}" style="cursor:nwse-resize"/>`;
+      h += `<rect data-handle="se" x="${b.x + b.w - hs / 2}" y="${b.y + b.h - hs / 2}" width="${hs}" height="${hs}" fill="#fff" stroke="#00abfe" stroke-width="${1 / z}" style="cursor:nwse-resize"/>`;
     }
     if (tool === 'shapebuilder' && sb) {
       sb.pieces.forEach((q, i) => {
         const on = sb.picked.has(i), hov = sb.hover === i;
-        const fill = on ? 'rgba(45,127,249,.45)' : hov ? 'rgba(45,127,249,.18)' : 'none';
-        h += `<path d="${pieceD(q.item)}" fill="${fill}" stroke="#2d7ff9" stroke-opacity=".7" stroke-width="${1 / z}" pointer-events="none"/>`;
+        const fill = on ? 'rgba(0,171,254,.45)' : hov ? 'rgba(0,171,254,.18)' : 'none';
+        h += `<path d="${pieceD(q.item)}" fill="${fill}" stroke="#00abfe" stroke-opacity=".7" stroke-width="${1 / z}" pointer-events="none"/>`;
       });
     }
     if (tool === 'width' && s && s.type === 'path' && s.widths && s.widths.length) h += widthHandles(s);
     if (tool === 'bucket' && bucketHover) {
       const face = find(bucketHover);
-      if (face) h += `<path d="${nodesToD(face.nodes, face.closed)}" fill="rgba(45,127,249,.25)" stroke="#2d7ff9" stroke-width="${1 / z}" pointer-events="none"/>`;
+      if (face) h += `<path d="${nodesToD(face.nodes, face.closed)}" fill="rgba(0,171,254,.25)" stroke="#00abfe" stroke-width="${1 / z}" pointer-events="none"/>`;
     }
     if (tool === 'direct' && s && s.type === 'path') h += nodeHandles(s.nodes);
     if (penNodes.length) {
       let d = nodesToD(penNodes, false);
       if (penHover) d += ` L${penHover.x} ${penHover.y}`;
-      h += `<path d="${d}" fill="none" stroke="#2d7ff9" stroke-width="${1 / z}" pointer-events="none"/>` + nodeHandles(penNodes);
+      h += `<path d="${d}" fill="none" stroke="#00abfe" stroke-width="${1 / z}" pointer-events="none"/>` + nodeHandles(penNodes);
     }
     if (drag && drag.mode === 'brush' && drag.pts.length > 1)
-      h += `<polyline points="${drag.pts.map(p => p.x + ',' + p.y).join(' ')}" fill="none" stroke="#2d7ff9" stroke-width="${1 / z}" pointer-events="none"/>`;
-    if (marquee) h += `<rect x="${marquee.x}" y="${marquee.y}" width="${marquee.w}" height="${marquee.h}" fill="rgba(45,127,249,.12)" stroke="#2d7ff9" stroke-width="${1 / z}" pointer-events="none"/>`;
+      h += `<polyline points="${drag.pts.map(p => p.x + ',' + p.y).join(' ')}" fill="none" stroke="#00abfe" stroke-width="${1 / z}" pointer-events="none"/>`;
+    if (marquee) h += `<rect x="${marquee.x}" y="${marquee.y}" width="${marquee.w}" height="${marquee.h}" fill="rgba(45,127,249,.12)" stroke="#00abfe" stroke-width="${1 / z}" pointer-events="none"/>`;
     guides.forEach(g => h += `<line x1="${g.x1}" y1="${g.y1}" x2="${g.x2}" y2="${g.y2}" stroke="#ff3d7f" stroke-width="${1 / z}" pointer-events="none"/>`);
     const ab = artboards.find(b => b.id === activeBoard);
-    if (ab) h += `<rect x="${ab.x}" y="${ab.y}" width="${ab.w}" height="${ab.h}" fill="none" stroke="#2d7ff9" stroke-width="${2 / z}" pointer-events="none"/>`;
+    if (ab) h += `<rect x="${ab.x}" y="${ab.y}" width="${ab.w}" height="${ab.h}" fill="none" stroke="#00abfe" stroke-width="${2 / z}" pointer-events="none"/>`;
     ui.innerHTML = h;
   }
 
@@ -1907,7 +1907,7 @@
     const z = zoom; let h = '';
     s.widths.forEach((wp, i) => {
       const pt = item.getPointAt(wp.t * item.length);
-      h += `<circle data-wpt="${i}" cx="${pt.x}" cy="${pt.y}" r="${5 / z}" fill="#fff" stroke="#2d7ff9" stroke-width="${1.5 / z}" style="cursor:ew-resize"/>`;
+      h += `<circle data-wpt="${i}" cx="${pt.x}" cy="${pt.y}" r="${5 / z}" fill="#fff" stroke="#00abfe" stroke-width="${1.5 / z}" style="cursor:ew-resize"/>`;
     });
     item.remove();
     return h;
