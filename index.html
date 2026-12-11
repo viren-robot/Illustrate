@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Illustrate — vector editor</title>
 <script src="vendor/paper-full.min.js"></script>
+<script src="vendor/clipper.js"></script>
 <style>
   /* Own palette: neutral dark workspace, docked panels, one blue accent */
   :root { --bg:#262626; --panel:#2f2f2f; --line:#1c1c1c; --text:#d6d6d6; --muted:#8c8c8c; --accent:#3d8bfd; }
@@ -124,6 +125,7 @@
     <button data-tool="pen" title="Pen – anchors and curves (P)">✒</button>
     <button data-tool="brush" title="Pencil / brush (B)">✎</button>
     <button data-tool="text" title="Text (T)">T</button>
+    <button data-tool="shapebuilder" title="Shape Builder: drag across regions to merge, Alt-drag to delete, click to fill (M)">⊕</button>
   </nav>
 
   <div id="stage">
@@ -560,6 +562,13 @@
       const b = bbox(s), hs = 9 / z;
       h += `<rect data-handle="se" x="${b.x + b.w - hs / 2}" y="${b.y + b.h - hs / 2}" width="${hs}" height="${hs}" fill="#fff" stroke="#2d7ff9" stroke-width="${1 / z}" style="cursor:nwse-resize"/>`;
     }
+    if (tool === 'shapebuilder' && sb) {
+      sb.pieces.forEach((q, i) => {
+        const on = sb.picked.has(i), hov = sb.hover === i;
+        const fill = on ? 'rgba(45,127,249,.45)' : hov ? 'rgba(45,127,249,.18)' : 'none';
+        h += `<path d="${pieceD(q.item)}" fill="${fill}" stroke="#2d7ff9" stroke-opacity=".7" stroke-width="${1 / z}" pointer-events="none"/>`;
+      });
+    }
     if (tool === 'direct' && s && s.type === 'path') h += nodeHandles(s.nodes);
     if (penNodes.length) {
       let d = nodesToD(penNodes, false);
@@ -857,6 +866,7 @@
     const p = toSvg(e);
     const before = snap();
 
+    if (tool === 'shapebuilder') { sbDown(e, p, before); return; }
     if (tool === 'pen') {
       if (penNodes.length > 1 && dist(p, penNodes[0]) < 8 / zoom) { finishPen(true); return; }
       penNodes.push({ x: p.x, y: p.y, in: null, out: null });
@@ -900,6 +910,14 @@
 
   svg.addEventListener('pointermove', e => {
     const p = toSvg(e);
+    if (tool === 'shapebuilder') {
+      if (drag && drag.mode === 'sb') { sbMove(p); return; }
+      if (!drag && sbEnsure()) {
+        const h = sbAt(p);
+        if (h !== sb.hover) { sb.hover = h; renderUI(); }
+      }
+      return;
+    }
     if (tool === 'pen' && !drag) {
       if (penNodes.length) { penHover = p; renderUI(); }
       return;
@@ -953,6 +971,7 @@
   svg.addEventListener('pointerup', () => {
     if (!drag) return;
     const d = drag; drag = null;
+    if (d.mode === 'sb') { sbFinish(d); return; }
     guides = [];
     if (d.mode === 'pen') {
       const n = d.n;
@@ -1220,6 +1239,7 @@
   // ---------- toolbar ----------
   function setTool(t) {
     tool = t;
+    if (t !== 'shapebuilder') sbDispose();
     $('sb-tool').textContent = (document.querySelector('[data-tool="' + t + '"]') || {}).title?.split(' (')[0].split(' –')[0] || t;
     if (penNodes.length && t !== 'pen') { penNodes = []; penHover = null; }
     document.querySelectorAll('[data-tool]').forEach(b => b.classList.toggle('on', b.dataset.tool === tool));
@@ -1307,7 +1327,8 @@
       ['Release clipping mask', clickBtn('btn-release')],
       ['Distribute along path', clickBtn('btn-distribute')],
       ['Smooth curves (auto handles)', smoothPaths],
-      ['Simplify path…', simplifyPaths]
+      ['Simplify path…', simplifyPaths],
+      ['Offset path…', offsetPaths]
     ],
     Type: [
       ['Text tool', () => setTool('text')]
@@ -1337,7 +1358,8 @@
       ['Rectangle tool', () => setTool('rect')],
       ['Ellipse tool', () => setTool('ellipse')],
       ['Pen tool', () => setTool('pen')],
-      ['Brush tool', () => setTool('brush')]
+      ['Brush tool', () => setTool('brush')],
+      ['Shape Builder tool', () => setTool('shapebuilder')]
     ],
     Help: [
       ['Keys: Esc deselects, Ctrl+Z undo, Enter finishes a pen path', () => alert('Esc: deselect or cancel pen\nEnter: finish open pen path\nCtrl+Z / Ctrl+Shift+Z: undo / redo')]
@@ -1395,7 +1417,7 @@
     if (mod && k === 'd') { e.preventDefault(); duplicate(); return; }
     if (mod && e.code === 'Digit7') { e.preventDefault(); e.altKey ? releaseClip() : makeClip(); return; }
     if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); deleteSel(); return; }
-    const tools = { v: 'select', a: 'direct', w: 'wand', q: 'lasso', r: 'rect', e: 'ellipse', g: 'polygon', l: 'line', p: 'pen', b: 'brush', t: 'text' };
+    const tools = { v: 'select', a: 'direct', w: 'wand', q: 'lasso', r: 'rect', e: 'ellipse', g: 'polygon', l: 'line', p: 'pen', b: 'brush', t: 'text', m: 'shapebuilder' };
     if (!mod && tools[k]) { setTool(tools[k]); return; }
     const arrows = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
     if (arrows[e.key] && selIds.length) {
@@ -1452,6 +1474,137 @@
   }
 
   // ---------- boot ----------
+  // ----- Shape Builder (Paper.js regions) and Offset path (Clipper.js) -----
+  const GEOM_KEYS = ['id', 'type', 'x', 'y', 'w', 'h', 'nodes', 'closed', 'isMask', 'clipGroup', 'sides', 'star', 'ratio', 'text', 'brush'];
+  function styleFrom(src) { const base = clone(src); GEOM_KEYS.forEach(k => delete base[k]); return base; }
+  function pathShape(src, part, extra) {
+    return { ...styleFrom(src), ...(extra || {}), id: rid(), type: 'path', nodes: part.nodes, closed: part.closed, x: 0, y: 0, w: 0, h: 0, layer: src.layer };
+  }
+  let sb = null;   // { key, srcIds, pieces:[{item,src}], picked:Set, hover }
+  const pieceD = item => fromPaper(item).map(d => nodesToD(d.nodes, d.closed)).join(' ');
+  const hasArea = item => !!item && fromPaper(item).length > 0;
+  function sbDispose() { if (sb) sb.pieces.forEach(q => q.item.remove()); sb = null; }
+  // Split the selected closed shapes into non-overlapping regions, stacking order decides who owns each region.
+  function sbBuild(key) {
+    const srcs = shapes.filter(s => selIds.includes(s.id) && !s.isMask && !s.clipGroup && (s.type !== 'path' || s.closed));
+    if (!srcs.length) return null;
+    let pieces = [];
+    srcs.forEach(S => {
+      const sItem = toPaper(S);
+      let rest = sItem;
+      const next = [];
+      pieces.forEach(P => {
+        const inside = P.item.intersect(sItem);
+        const outside = P.item.subtract(sItem);
+        if (hasArea(inside)) next.push({ item: inside, src: S }); else inside.remove();
+        if (hasArea(outside)) next.push({ item: outside, src: P.src }); else outside.remove();
+        const r2 = rest.subtract(P.item);
+        if (rest !== sItem) rest.remove();
+        rest = r2;
+        P.item.remove();
+      });
+      if (hasArea(rest)) next.push({ item: rest, src: S }); else rest.remove();
+      if (rest !== sItem) sItem.remove();
+      pieces = next;
+    });
+    if (!pieces.length) return null;
+    return { key, srcIds: srcs.map(s => s.id), pieces, picked: new Set(), hover: -1 };
+  }
+  function sbEnsure() {
+    if (!paperReady()) return null;
+    const key = selIds.join() + '|' + docStr();
+    if (!sb || sb.key !== key) { sbDispose(); sb = sbBuild(key); }
+    return sb;
+  }
+  function sbAt(p) {
+    if (!sb) return -1;
+    const pt = new paper.Point(p.x, p.y);
+    return sb.pieces.findIndex(q => q.item.contains(pt));
+  }
+  function sbDown(e, p, before) {
+    if (!sbEnsure()) { message('Select closed shapes, then drag across their regions'); return; }
+    const hit = sbAt(p);
+    if (hit < 0) return;
+    sb.picked = new Set([hit]);
+    drag = { mode: 'sb', before, del: e.altKey, start: p, dragged: false };
+    svg.setPointerCapture(e.pointerId);
+    refresh();
+  }
+  function sbMove(p) {
+    const hit = sbAt(p);
+    if (hit >= 0) sb.picked.add(hit);
+    if (Math.hypot(p.x - drag.start.x, p.y - drag.start.y) > 3 / zoom) drag.dragged = true;
+    renderUI();
+  }
+  function sbFinish(d) {
+    if (!sb || !sb.picked.size) { sbDispose(); refresh(); return; }
+    const pieces = sb.pieces, picked = [...sb.picked];
+    const fillColor = (document.querySelector('#ctrl input[data-p="fill"]') || {}).value || '#4f8cff';
+    const built = [];
+    let merged = null;
+    const emit = (q, extra) => fromPaper(q.item).forEach(part => built.push({ part, src: q.src, extra }));
+    if (d.del) {
+      pieces.forEach((q, i) => { if (!sb.picked.has(i)) emit(q); });
+    } else if (picked.length === 1) {
+      pieces.forEach((q, i) => emit(q, i === picked[0] ? { fill: fillColor } : null));
+    } else {
+      const group = picked.map(i => pieces[i]);
+      merged = group.map(q => q.item).reduce((a, b) => a.unite(b));
+      const topSrc = group.map(q => q.src).sort((a, b) => shapes.indexOf(b) - shapes.indexOf(a))[0];
+      pieces.forEach((q, i) => { if (!sb.picked.has(i)) emit(q); });
+      fromPaper(merged).forEach(part => built.push({ part, src: topSrc, extra: null }));
+    }
+    const srcIds = new Set(sb.srcIds);
+    const topmost = shapes.filter(s => srcIds.has(s.id)).pop();
+    const made = built.map(b => pathShape(b.src, b.part, b.extra));
+    if (merged) merged.remove();
+    sbDispose();
+    const result = [];
+    shapes.forEach(s => {
+      if (topmost && s.id === topmost.id) result.push(...made);
+      if (!srcIds.has(s.id)) result.push(s);
+    });
+    shapes = result;
+    selIds = made.map(m => m.id); selId = selIds[selIds.length - 1] || null;
+    commit(d.before);
+    message(d.del ? 'Deleted region(s)' : picked.length === 1 ? 'Filled region' : 'Merged ' + picked.length + ' regions');
+  }
+
+  // Offset path: exact expansion (positive) or contraction (negative) by a distance, via Clipper.js
+  function offsetPaths() {
+    const dist = parseFloat(prompt('Offset distance in document units (positive grows, negative shrinks):', '10'));
+    if (!isFinite(dist) || dist === 0) return;
+    if (typeof ClipperLib === 'undefined') { message('Offset needs vendor/clipper.js (open the editor with run.bat)'); return; }
+    if (!paperReady()) return;
+    const srcs = shapes.filter(s => selIds.includes(s.id) && !s.isMask && !s.clipGroup && (s.type !== 'path' || s.closed));
+    if (!srcs.length) { message('Select closed shapes first'); return; }
+    const SCALE = 1000;
+    const before = snap();
+    const madeBy = new Map();
+    srcs.forEach(s => {
+      const item = toPaper(s);
+      item.flatten(0.25);
+      const poly = item.segments.map(seg => ({ X: Math.round(seg.point.x * SCALE), Y: Math.round(seg.point.y * SCALE) }));
+      item.remove();
+      const co = new ClipperLib.ClipperOffset(2, 0.25 * SCALE);
+      co.AddPath(poly, ClipperLib.JoinType.jtRound, ClipperLib.EndType.etClosedPolygon);
+      const sol = new ClipperLib.Paths();
+      co.Execute(sol, dist * SCALE);
+      const parts = sol.map(path => ({
+        nodes: path.map(q => ({ x: q.X / SCALE, y: q.Y / SCALE, in: null, out: null })),
+        closed: true
+      })).filter(p => p.nodes.length > 2);
+      madeBy.set(s.id, parts.map(part => pathShape(s, part)));
+    });
+    const result = [];
+    shapes.forEach(s => { if (madeBy.has(s.id)) result.push(...madeBy.get(s.id)); else result.push(s); });
+    shapes = result;
+    const all = [...madeBy.values()].flat();
+    selIds = all.map(m => m.id); selId = selIds[selIds.length - 1] || null;
+    commit(before);
+    message('Offset ' + dist + ' applied to ' + srcs.length + ' shape(s)');
+  }
+
   // ----- Path editing: simplify and smooth (Paper.js), one undo step each -----
   function editSelectedPaths(label, fn) {
     if (!paperReady()) { message(label + ' needs Paper.js: open the editor with run.bat'); return; }
