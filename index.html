@@ -1308,6 +1308,10 @@
       ['New', clickBtn('btn-new')],
       ['Demo scene', clickBtn('btn-demo')],
       ['Save', () => saveProject()],
+      ['Export PDF (all artboards)…', exportPDF],
+      ['Export EPS', exportEPS],
+      ['Export DXF', exportDXF],
+      ['Export TIFF', exportTIFF],
       ['Save as…', saveAs],
       ['Open…', openDialog],
       ['Export SVG', clickBtn('btn-svg')],
@@ -1328,7 +1332,12 @@
       ['Distribute along path', clickBtn('btn-distribute')],
       ['Smooth curves (auto handles)', smoothPaths],
       ['Simplify path…', simplifyPaths],
-      ['Offset path…', offsetPaths]
+      ['Offset path…', offsetPaths],
+      ['Repeat grid…', repeatGrid],
+      ['Radial repeat…', radialRepeat],
+      ['Mirror copy (horizontal)', () => mirrorCopy('h')],
+      ['Mirror copy (vertical)', () => mirrorCopy('v')],
+      ['Blend two shapes…', blendTwo]
     ],
     Type: [
       ['Text tool', () => setTool('text')]
@@ -1474,6 +1483,313 @@
   }
 
   // ---------- boot ----------
+  // ----- Export: PDF (multi-page, bleed, crop marks), EPS, DXF, TIFF -----
+  const fmtN = v => (Math.round(v * 1000) / 1000).toString();
+  const rgbOf = hex => {
+    const h = typeof hex === 'string' && /^#[0-9a-f]{6}$/i.test(hex) ? hex.slice(1) : '000000';
+    return [0, 2, 4].map(i => parseInt(h.substr(i, 2), 16) / 255);
+  };
+  const validHex = hex => typeof hex === 'string' && /^#[0-9a-f]{6}$/i.test(hex);
+  const layerOfShape = s => layers.find(l => l.id === s.layer) || { name: '0', visible: true };
+  function visibleShapes() { return shapes.filter(s => layerOfShape(s).visible !== false && !s.isMask); }
+  // Geometry as Bezier nodes in document coordinates (text has no outline here)
+  function docParts(s) {
+    if (s.type === 'line') return [{ nodes: [{ x: s.x, y: s.y, in: null, out: null }, { x: s.x + s.w, y: s.y + s.h, in: null, out: null }], closed: false }];
+    const item = toPaper(s);
+    if (!item) return [];
+    const parts = fromPaper(item); item.remove();
+    return parts;
+  }
+  // Same geometry flattened to straight segments (for DXF)
+  function docPolylines(s) {
+    const item = toPaper(s);
+    if (!item) return [];
+    item.flatten(0.5);
+    const parts = fromPaper(item); item.remove();
+    return parts;
+  }
+  // PDF / PostScript path operators with a coordinate transform
+  function pdfPathOps(parts, T) {
+    let out = '';
+    parts.forEach(part => {
+      const n = part.nodes; if (n.length < 2) return;
+      const p0 = T(n[0].x, n[0].y);
+      out += `${fmtN(p0[0])} ${fmtN(p0[1])} m\n`;
+      let prev = n[0];
+      n.slice(1).concat(part.closed ? [n[0]] : []).forEach(cur => {
+        const c1 = prev.out || prev, c2 = cur.in || cur;
+        const a = T(c1.x, c1.y), b = T(c2.x, c2.y), e = T(cur.x, cur.y);
+        out += `${fmtN(a[0])} ${fmtN(a[1])} ${fmtN(b[0])} ${fmtN(b[1])} ${fmtN(e[0])} ${fmtN(e[1])} c\n`;
+        prev = cur;
+      });
+      if (part.closed) out += 'h\n';
+    });
+    return out;
+  }
+  function psPathOps(parts, T) {
+    let out = '';
+    parts.forEach(part => {
+      const n = part.nodes; if (n.length < 2) return;
+      const p0 = T(n[0].x, n[0].y);
+      out += `${fmtN(p0[0])} ${fmtN(p0[1])} moveto\n`;
+      let prev = n[0];
+      n.slice(1).concat(part.closed ? [n[0]] : []).forEach(cur => {
+        const c1 = prev.out || prev, c2 = cur.in || cur;
+        const a = T(c1.x, c1.y), b = T(c2.x, c2.y), e = T(cur.x, cur.y);
+        out += `${fmtN(a[0])} ${fmtN(a[1])} ${fmtN(b[0])} ${fmtN(b[1])} ${fmtN(e[0])} ${fmtN(e[1])} curveto\n`;
+        prev = cur;
+      });
+      if (part.closed) out += 'closepath\n';
+    });
+    return out;
+  }
+  const strokeOn = s => validHex(s.stroke) && s.sw > 0;
+  function pdfShapeOps(s, T) {
+    const parts = docParts(s);
+    if (!parts.length) return '';
+    const [r, g, b] = rgbOf(s.fill).map(fmtN);
+    let ops = `${r} ${g} ${b} rg\n`;
+    if (strokeOn(s)) { const [sr, sg, sb] = rgbOf(s.stroke).map(fmtN); ops += `${sr} ${sg} ${sb} RG\n${fmtN(s.sw)} w\n`; }
+    return ops + pdfPathOps(parts, T) + (strokeOn(s) ? 'B\n' : 'f\n');
+  }
+  function psShapeOps(s, T) {
+    const parts = docParts(s);
+    if (!parts.length) return '';
+    const [r, g, b] = rgbOf(s.fill).map(fmtN);
+    let ops = `newpath\n${psPathOps(parts, T)}${r} ${g} ${b} setrgbcolor\nfill\n`;
+    if (strokeOn(s)) {
+      const [sr, sg, sb] = rgbOf(s.stroke).map(fmtN);
+      ops += `newpath\n${psPathOps(parts, T)}${sr} ${sg} ${sb} setrgbcolor\n${fmtN(s.sw)} setlinewidth\nstroke\n`;
+    }
+    return ops;
+  }
+  // Minimal PDF 1.4 writer: one page per artboard
+  function makePDF(pages) {
+    const objs = [];
+    objs[1] = '<< /Type /Catalog /Pages 2 0 R >>';
+    objs[2] = `<< /Type /Pages /Kids [${pages.map((p, i) => (3 + 2 * i) + ' 0 R').join(' ')}] /Count ${pages.length} >>`;
+    pages.forEach((p, i) => {
+      objs[3 + 2 * i] = `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${fmtN(p.w)} ${fmtN(p.h)}] /TrimBox [${p.trim.map(fmtN).join(' ')}] /Contents ${4 + 2 * i} 0 R /Resources << >> >>`;
+      objs[4 + 2 * i] = `<< /Length ${p.content.length} >>\nstream\n${p.content}\nendstream`;
+    });
+    const N = objs.length - 1;
+    let out = '%PDF-1.4\n%ILLUSTRATE\n';
+    const offs = [];
+    for (let i = 1; i <= N; i++) {
+      offs[i] = out.length;
+      out += `${i} 0 obj\n${objs[i]}\nendobj\n`;
+    }
+    const xref = out.length;
+    out += `xref\n0 ${N + 1}\n0000000000 65535 f \n`;
+    for (let i = 1; i <= N; i++) out += String(offs[i]).padStart(10, '0') + ' 00000 n \n';
+    out += `trailer\n<< /Size ${N + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+    return out;
+  }
+  function exportPDF() {
+    const bleed = parseFloat(prompt('Bleed in document units (0 = none; 9 is about 3 mm). Crop marks are added when bleed is above 0:', '9'));
+    if (!isFinite(bleed) || bleed < 0) return;
+    const pad = bleed > 0 ? bleed + 20 : 0;     // room outside the bleed for crop marks
+    const vis = visibleShapes();
+    const pages = artboards.map(b => {
+      const ox = pad, oy = pad;
+      const T = (x, y) => [ox + (x - b.x), oy + (b.y + b.h - y)];
+      const W = b.w + 2 * pad, H = b.h + 2 * pad;
+      let c = '';
+      c += `${ox - bleed} ${oy - bleed} ${fmtN(b.w + 2 * bleed)} ${fmtN(b.h + 2 * bleed)} re W n\n`;   // clip to bleed box
+      c += `1 1 1 rg\n${ox - bleed} ${oy - bleed} ${fmtN(b.w + 2 * bleed)} ${fmtN(b.h + 2 * bleed)} re f\n`;
+      vis.forEach(s => { c += pdfShapeOps(s, T); });
+      c += 'Q\n';
+      c = 'q\n' + c;
+      if (bleed > 0) {
+        c += '0 0 0 RG 0.5 w\n';
+        [[ox, oy], [ox + b.w, oy], [ox, oy + b.h], [ox + b.w, oy + b.h]].forEach(([cx, cy]) => {
+          const sx = cx === ox ? -1 : 1, sy = cy === oy ? -1 : 1;
+          c += `${fmtN(cx + sx * (bleed + 3))} ${fmtN(cy)} m ${fmtN(cx + sx * (bleed + 17))} ${fmtN(cy)} l S\n`;
+          c += `${fmtN(cx)} ${fmtN(cy + sy * (bleed + 3))} m ${fmtN(cx)} ${fmtN(cy + sy * (bleed + 17))} l S\n`;
+        });
+      }
+      return { w: W, h: H, trim: [ox, oy, ox + b.w, oy + b.h], content: c };
+    });
+    download('illustrate.pdf', new Blob([makePDF(pages)], { type: 'application/pdf' }));
+    message('PDF: ' + pages.length + ' page(s)' + (bleed > 0 ? ' with bleed and crop marks' : ''));
+  }
+  function exportEPS() {
+    const b = activeBox();
+    const T = (x, y) => [x - b.x, b.h - (y - b.y)];
+    let body = '';
+    visibleShapes().forEach(s => { body += psShapeOps(s, T); });
+    const eps = `%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 ${fmtN(b.w)} ${fmtN(b.h)}\n%%Creator: Illustrate\n%%Pages: 1\n%%EndComments\n` +
+      `0 0 ${fmtN(b.w)} ${fmtN(b.h)} rectclip\n${body}%%EOF\n`;
+    download('illustrate.eps', new Blob([eps], { type: 'application/postscript' }));
+    message('EPS: active artboard written (text is not included)');
+  }
+  function exportDXF() {
+    const b = activeBox();
+    const T = (x, y) => [x - b.x, b.h - (y - b.y)];
+    const pairs = [[0, 'SECTION'], [2, 'HEADER'], [0, 'ENDSEC'], [0, 'SECTION'], [2, 'ENTITIES']];
+    const layerName = s => layerOfShape(s).name.replace(/[^A-Za-z0-9_-]/g, '_') || '0';
+    visibleShapes().forEach(s => {
+      if (s.type === 'text') {
+        const [x, y] = T(s.x, s.y);
+        pairs.push([0, 'TEXT'], [8, layerName(s)], [10, fmtN(x)], [20, fmtN(y)], [40, fmtN(s.fs || 12)], [1, String(s.text || '')]);
+        return;
+      }
+      docPolylines(s).forEach(part => {
+        const pts = part.nodes.map(n => T(n.x, n.y));
+        pairs.push([0, 'LWPOLYLINE'], [8, layerName(s)], [90, pts.length], [70, part.closed ? 1 : 0]);
+        pts.forEach(([x, y]) => pairs.push([10, fmtN(x)], [20, fmtN(y)]));
+      });
+    });
+    pairs.push([0, 'ENDSEC'], [0, 'EOF']);
+    download('illustrate.dxf', new Blob([pairs.map(([c, v]) => c + '\n' + v).join('\n') + '\n'], { type: 'application/dxf' }));
+    message('DXF: active artboard written (text becomes DXF TEXT entities)');
+  }
+  // Uncompressed RGB TIFF (little-endian, one strip)
+  function encodeTIFF(W, H, rgba) {
+    const N = W * H * 3, dataStart = 8, ifdOff = dataStart + N + (N % 2);
+    const entries = [[256, 4, 1, W], [257, 4, 1, H], [258, 3, 3, ifdOff + 2 + 9 * 12 + 4], [259, 3, 1, 1], [262, 3, 1, 2],
+      [273, 4, 1, dataStart], [277, 3, 1, 3], [278, 4, 1, H], [279, 4, 1, N]];
+    const total = ifdOff + 2 + entries.length * 12 + 4 + 6;
+    const buf = new ArrayBuffer(total), dv = new DataView(buf), u8 = new Uint8Array(buf);
+    u8[0] = 0x49; u8[1] = 0x49; dv.setUint16(2, 42, true); dv.setUint32(4, ifdOff, true);
+    let o = dataStart;
+    for (let i = 0; i < W * H; i++) { u8[o++] = rgba[i * 4]; u8[o++] = rgba[i * 4 + 1]; u8[o++] = rgba[i * 4 + 2]; }
+    let p = ifdOff;
+    dv.setUint16(p, entries.length, true); p += 2;
+    entries.forEach(([tag, type, count, val]) => {
+      dv.setUint16(p, tag, true); dv.setUint16(p + 2, type, true); dv.setUint32(p + 4, count, true);
+      if (type === 3 && count === 1) dv.setUint16(p + 8, val, true); else dv.setUint32(p + 8, val, true);
+      p += 12;
+    });
+    dv.setUint32(p, 0, true); p += 4;
+    dv.setUint16(p, 8, true); dv.setUint16(p + 2, 8, true); dv.setUint16(p + 4, 8, true);
+    return new Blob([buf], { type: 'image/tiff' });
+  }
+  function exportTIFF() {
+    const b = activeBox();
+    const url = URL.createObjectURL(new Blob([exportSVG()], { type: 'image/svg+xml' }));
+    const img = new Image();
+    img.onload = () => {
+      const c = document.createElement('canvas');
+      c.width = b.w * 2; c.height = b.h * 2;
+      const ctx = c.getContext('2d');
+      ctx.drawImage(img, 0, 0, c.width, c.height);
+      URL.revokeObjectURL(url);
+      const px = ctx.getImageData(0, 0, c.width, c.height).data;
+      download('illustrate.tif', encodeTIFF(c.width, c.height, px));
+      message('TIFF: active artboard at 2x, uncompressed RGB');
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); message('TIFF export failed'); };
+    img.src = url;
+  }
+
+  // ----- Repeats, mirror and blend -----
+  const addCopies = list => {
+    if (!list.length) { message('Nothing to add: select shapes first'); return; }
+    const before = snap();
+    shapes.push(...list);
+    selIds = list.map(s => s.id); selId = list[list.length - 1].id;
+    commit(before);
+  };
+  const selectedForCopy = () => shapes.filter(s => selIds.includes(s.id) && !s.isMask && !s.clipGroup);
+  function shiftShape(s, dx, dy) {
+    const c = clone(s);
+    c.id = rid(); c.isMask = false; delete c.clipGroup;
+    if (s.type === 'path') {
+      c.nodes = s.nodes.map(n => ({
+        x: n.x + dx, y: n.y + dy,
+        in: n.in ? { x: n.in.x + dx, y: n.in.y + dy } : null,
+        out: n.out ? { x: n.out.x + dx, y: n.out.y + dy } : null
+      }));
+    } else { c.x = s.x + dx; c.y = s.y + dy; }
+    return c;
+  }
+  function unionBox(list) {
+    const bs = list.map(bbox);
+    const x0 = Math.min(...bs.map(b => b.x)), y0 = Math.min(...bs.map(b => b.y));
+    const x1 = Math.max(...bs.map(b => b.x + b.w)), y1 = Math.max(...bs.map(b => b.y + b.h));
+    return { x: x0, y: y0, w: x1 - x0, h: y1 - y0, cx: (x0 + x1) / 2, cy: (y0 + y1) / 2 };
+  }
+  function repeatGrid() {
+    const v = (prompt('Grid repeat: rows, columns, gap X, gap Y (e.g. 2 3 20 20)', '2 2 20 20') || '').trim().split(/[\s,]+/).map(Number);
+    if (v.length !== 4 || v.some(n => !isFinite(n)) || v[0] < 1 || v[1] < 1) return;
+    const rows = Math.round(v[0]), cols = Math.round(v[1]), gx = v[2], gy = v[3];
+    const srcs = selectedForCopy(); if (!srcs.length) { message('Select shapes first'); return; }
+    const bb = unionBox(srcs);
+    const copies = [];
+    for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
+      if (r === 0 && c === 0) continue;
+      srcs.forEach(s => copies.push(shiftShape(s, c * (bb.w + gx), r * (bb.h + gy))));
+    }
+    addCopies(copies);
+    message('Grid repeat: ' + copies.length + ' copies added');
+  }
+  function radialRepeat() {
+    const n = Math.round(parseFloat(prompt('Radial repeat: number of copies in a full circle (e.g. 8)', '8')));
+    if (!isFinite(n) || n < 2) return;
+    const srcs = selectedForCopy().filter(s => s.type !== 'text'); if (!srcs.length) { message('Select shapes first (text is not repeated)'); return; }
+    const bb = unionBox(srcs), centre = new paper.Point(bb.cx, bb.cy);
+    const copies = [];
+    for (let i = 1; i < n; i++) {
+      srcs.forEach(s => {
+        const item = toPaper(s); if (!item) return;
+        item.rotate(i * 360 / n, centre);
+        const parts = fromPaper(item); item.remove();
+        parts.forEach(part => copies.push(pathShape(s, part)));
+      });
+    }
+    addCopies(copies);
+    message('Radial repeat: ' + (n - 1) + ' copies added around the selection');
+  }
+  function mirrorCopy(axis) {
+    const srcs = selectedForCopy().filter(s => s.type !== 'text'); if (!srcs.length) { message('Select shapes first (text is not mirrored)'); return; }
+    const bb = unionBox(srcs), centre = new paper.Point(bb.cx, bb.cy);
+    const copies = [];
+    srcs.forEach(s => {
+      const item = toPaper(s); if (!item) return;
+      item.scale(axis === 'h' ? -1 : 1, axis === 'v' ? -1 : 1, centre);
+      const parts = fromPaper(item); item.remove();
+      parts.forEach(part => copies.push(pathShape(s, part)));
+    });
+    addCopies(copies);
+    message('Mirror copy added');
+  }
+  function lerpHex(a, b, t) {
+    const A = rgbOf(a), B = rgbOf(b);
+    return '#' + A.map((v, i) => Math.round((v + (B[i] - v) * t) * 255).toString(16).padStart(2, '0')).join('');
+  }
+  function sampleOutline(s, N) {
+    const item = toPaper(s); if (!item) return null;
+    const L = item.length, closed = !!item.closed;
+    const pts = [];
+    for (let i = 0; i < N; i++) {
+      const off = closed ? (i / N) * L : (i / (N - 1)) * L;
+      const p = item.getPointAt(off);
+      pts.push({ x: p.x, y: p.y });
+    }
+    item.remove();
+    return { pts, closed };
+  }
+  function blendTwo() {
+    const srcs = selectedForCopy().filter(s => s.type !== 'text');
+    if (srcs.length !== 2) { message('Select exactly two shapes to blend'); return; }
+    const m = Math.round(parseFloat(prompt('Blend: number of intermediate shapes between the two (e.g. 3)', '3')));
+    if (!isFinite(m) || m < 1) return;
+    const [A, B] = srcs.sort((p, q) => shapes.indexOf(p) - shapes.indexOf(q));
+    const N = 48;
+    const oa = sampleOutline(A, N), ob = sampleOutline(B, N);
+    if (!oa || !ob) { message('Those shapes cannot be blended'); return; }
+    const copies = [];
+    for (let k = 1; k <= m; k++) {
+      const t = k / (m + 1);
+      const nodes = oa.pts.map((p, i) => ({ x: p.x + (ob.pts[i].x - p.x) * t, y: p.y + (ob.pts[i].y - p.y) * t, in: null, out: null }));
+      const style = { fill: lerpHex(A.fill, B.fill, t), stroke: validHex(A.stroke) && validHex(B.stroke) ? lerpHex(A.stroke, B.stroke, t) : A.stroke, sw: A.sw + (B.sw - A.sw) * t };
+      copies.push(pathShape(A, { nodes, closed: oa.closed && ob.closed }, style));
+    }
+    addCopies(copies);
+    message('Blend: ' + m + ' intermediate shape(s) added');
+  }
+
   // ----- Shape Builder (Paper.js regions) and Offset path (Clipper.js) -----
   const GEOM_KEYS = ['id', 'type', 'x', 'y', 'w', 'h', 'nodes', 'closed', 'isMask', 'clipGroup', 'sides', 'star', 'ratio', 'text', 'brush'];
   function styleFrom(src) { const base = clone(src); GEOM_KEYS.forEach(k => delete base[k]); return base; }
