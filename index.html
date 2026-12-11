@@ -1990,23 +1990,34 @@
     $('doc-name').textContent = (projectName || 'Untitled-1') + dirty;
   }
   function message(t) { $('sb-msg').textContent = t; }
-  async function api(method, name, body) {
+  // .ill project files: a header line, then base64 of the project JSON (obfuscation, not encryption)
+  const ILL_MAGIC = 'ILLUSTRATE/1\n';
+  const encodeProject = doc => ILL_MAGIC + btoa(unescape(encodeURIComponent(JSON.stringify(doc))));
+  const decodeProject = text => JSON.parse(text.startsWith(ILL_MAGIC)
+    ? decodeURIComponent(escape(atob(text.slice(ILL_MAGIC.length))))
+    : text);   // older projects were plain JSON
+  // Sends text (or nothing) and returns the response text; errors carry the server's message
+  async function api(method, name, text) {
     const url = '/api/projects' + (name ? '/' + encodeURIComponent(name) : '');
     let r;
     try {
-      r = await fetch(url, { method, headers: body ? { 'Content-Type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined });
+      r = await fetch(url, { method, headers: text !== undefined ? { 'Content-Type': 'text/plain; charset=utf-8' } : {}, body: text });
     } catch (e) {
       throw new Error('open the editor with run.bat (http://localhost:3167) to save projects');
     }
-    const data = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(data.error || ('HTTP ' + r.status));
-    return data;
+    const body = await r.text();
+    if (!r.ok) {
+      let msg = '';
+      try { msg = JSON.parse(body).error; } catch (e) {}
+      throw new Error(msg || ('HTTP ' + r.status));
+    }
+    return body;
   }
   async function saveProject(name) {
     name = name || projectName;
     if (!name) return saveAs();
     try {
-      await api('PUT', name, { shapes, layers, artboards });
+      await api('PUT', name, encodeProject({ shapes, layers, artboards }));
       projectName = name; savedDoc = docStr();
       localStorage.setItem('illustrate-last', name);
       setDocName(); message('Saved "' + name + '"');
@@ -2021,7 +2032,7 @@
   }
   async function openProject(name) {
     try {
-      const d = await api('GET', name);
+      const d = decodeProject(await api('GET', name));
       shapes = d.shapes; layers = d.layers || []; artboards = d.artboards || [];
       undoStack = []; redoStack = []; selIds = []; selId = null;
       projectName = name;
@@ -2038,7 +2049,7 @@
     modal.style.display = 'flex';
     listEl.innerHTML = '<div class="empty">Loading…</div>';
     let list;
-    try { list = await api('GET'); }
+    try { list = JSON.parse(await api('GET')); }
     catch (e) { listEl.innerHTML = '<div class="empty"></div>'; listEl.firstChild.textContent = e.message; return; }
     if (!list.length) { listEl.innerHTML = '<div class="empty">No saved projects yet. Use File › Save.</div>'; return; }
     listEl.innerHTML = '';

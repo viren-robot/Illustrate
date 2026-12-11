@@ -6,6 +6,9 @@ const path = require('path');
 const PORT = 3167;
 const HOST = '127.0.0.1';
 const ROOT = __dirname;
+const MAGIC = 'ILLUSTRATE/1\n';
+const EXT = '.ill';
+const LEGACY_EXT = '.json';
 
 const TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -17,7 +20,7 @@ const TYPES = {
   '.txt': 'text/plain; charset=utf-8'
 };
 
-// ---- Projects: each project is one JSON file in ./projects ----
+// ---- Projects: each project is one .ill file in ./projects ----
 const PROJECTS = path.join(ROOT, 'projects');
 const NAME_RE = /^[A-Za-z0-9 _-]{1,80}$/;
 fs.mkdirSync(PROJECTS, { recursive: true });
@@ -27,53 +30,69 @@ function sendJson(res, code, obj) {
   res.end(JSON.stringify(obj));
 }
 
+// A .ill file is MAGIC followed by base64 of the project JSON. This is obfuscation, not encryption.
+function validIll(text) {
+  if (!text.startsWith(MAGIC)) return false;
+  try {
+    const doc = JSON.parse(Buffer.from(text.slice(MAGIC.length), 'base64').toString('utf8'));
+    return !!doc && Array.isArray(doc.shapes);
+  } catch (e) {
+    return false;
+  }
+}
+
 function handleProjects(req, res, urlPath) {
   const rest = urlPath.slice('/api/projects'.length); // '' or '/<name>'
   if (rest === '' || rest === '/') {
     if (req.method !== 'GET') { sendJson(res, 405, { error: 'Method not allowed' }); return; }
     fs.readdir(PROJECTS, (err, files) => {
       if (err) { sendJson(res, 500, { error: 'Cannot read projects folder' }); return; }
-      const list = files.filter(f => f.endsWith('.json')).map(f => {
-        const st = fs.statSync(path.join(PROJECTS, f));
-        return { name: f.slice(0, -5), modified: st.mtime.toISOString() };
-      }).sort((a, b) => b.modified.localeCompare(a.modified));
-      sendJson(res, 200, list);
+      const byName = new Map();
+      files.filter(f => f.endsWith(EXT) || f.endsWith(LEGACY_EXT)).forEach(f => {
+        const name = f.slice(0, f.lastIndexOf('.'));
+        const modified = fs.statSync(path.join(PROJECTS, f)).mtime.toISOString();
+        if (!byName.has(name) || byName.get(name).modified < modified) byName.set(name, { name, modified });
+      });
+      sendJson(res, 200, [...byName.values()].sort((a, b) => b.modified.localeCompare(a.modified)));
     });
     return;
   }
   const name = rest.slice(1);
   if (!NAME_RE.test(name)) { sendJson(res, 400, { error: 'Invalid project name' }); return; }
-  const file = path.join(PROJECTS, name + '.json');
+  const file = path.join(PROJECTS, name + EXT);
+  const legacy = path.join(PROJECTS, name + LEGACY_EXT);
 
   if (req.method === 'GET') {
     fs.readFile(file, 'utf8', (err, data) => {
-      if (err) { sendJson(res, 404, { error: 'Project not found' }); return; }
-      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-cache' });
-      res.end(data);
+      if (!err) { res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-cache' }); res.end(data); return; }
+      // Older projects saved as plain .json still open
+      fs.readFile(legacy, 'utf8', (err2, old) => {
+        if (err2) { sendJson(res, 404, { error: 'Project not found' }); return; }
+        res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-cache' });
+        res.end(old);
+      });
     });
     return;
   }
   if (req.method === 'PUT') {
     let body = '';
+    req.setEncoding('utf8');
     req.on('data', chunk => { body += chunk; if (body.length > 20 * 1024 * 1024) req.destroy(); });
     req.on('end', () => {
-      try {
-        const doc = JSON.parse(body);
-        if (!doc || !Array.isArray(doc.shapes)) throw new Error('bad doc');
-        fs.writeFile(file, JSON.stringify(doc), err => {
-          if (err) sendJson(res, 500, { error: 'Could not save' });
-          else sendJson(res, 200, { ok: true, name });
-        });
-      } catch (e) {
-        sendJson(res, 400, { error: 'Invalid project data' });
-      }
+      if (!validIll(body)) { sendJson(res, 400, { error: 'Invalid project file' }); return; }
+      fs.writeFile(file, body, err => {
+        if (err) sendJson(res, 500, { error: 'Could not save' });
+        else sendJson(res, 200, { ok: true, name });
+      });
     });
     return;
   }
   if (req.method === 'DELETE') {
-    fs.unlink(file, err => {
-      if (err) sendJson(res, 404, { error: 'Project not found' });
-      else sendJson(res, 200, { ok: true });
+    fs.unlink(file, err1 => {
+      fs.unlink(legacy, err2 => {
+        if (err1 && err2) sendJson(res, 404, { error: 'Project not found' });
+        else sendJson(res, 200, { ok: true });
+      });
     });
     return;
   }
