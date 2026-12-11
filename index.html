@@ -6,6 +6,7 @@
 <title>Illustrate — vector editor</title>
 <script src="vendor/paper-full.min.js"></script>
 <script src="vendor/clipper.js"></script>
+<script src="vendor/imagetracer.js"></script>
 <style>
   /* Own palette: neutral dark workspace, docked panels, one blue accent */
   :root { --bg:#262626; --panel:#2f2f2f; --line:#1c1c1c; --text:#d6d6d6; --muted:#8c8c8c; --accent:#3d8bfd; }
@@ -282,6 +283,7 @@
     </p>
   </aside>
 </main>
+<input type="file" id="place-input" accept="image/*" style="display:none">
 <div id="projmodal">
   <div class="box">
     <h3>Projects</h3>
@@ -1308,6 +1310,10 @@
       ['New', clickBtn('btn-new')],
       ['Demo scene', clickBtn('btn-demo')],
       ['Save', () => saveProject()],
+      ['Place & trace image…', placeAndTrace],
+      ['Start recording action', startRecording],
+      ['Stop recording action', stopRecording],
+      ['Play action…', playAction],
       ['Export PDF (all artboards)…', exportPDF],
       ['Export EPS', exportEPS],
       ['Export DXF', exportDXF],
@@ -1388,7 +1394,7 @@
     MENUS[name].forEach(([label, fn]) => {
       const d = document.createElement('div');
       d.textContent = label;
-      d.onclick = () => { closeMenu(); fn(); refresh(); };
+      d.onclick = () => { closeMenu(); runMenuItem(name, label, fn); refresh(); };
       drop.appendChild(d);
     });
     const r = anchor.getBoundingClientRect();
@@ -1788,6 +1794,121 @@
     }
     addCopies(copies);
     message('Blend: ' + m + ' intermediate shape(s) added');
+  }
+
+  // ----- Actions: record menu steps, replay them later -----
+  const ACTION_CONTROL = ['Start recording action', 'Stop recording action', 'Play action…'];
+  let recording = null;   // { name, steps: [[menu, label]] }
+  function runMenuItem(menu, label, fn) {
+    if (recording && !ACTION_CONTROL.includes(label)) recording.steps.push([menu, label]);
+    fn();
+  }
+  const storedActions = () => JSON.parse(localStorage.getItem('illustrate-actions') || '{}');
+  function startRecording() {
+    if (recording) { message('Already recording "' + recording.name + '"'); return; }
+    const name = (prompt('Name for this action:') || '').trim();
+    if (!name) return;
+    recording = { name, steps: [] };
+    message('Recording "' + name + '": menu steps are saved until you choose Stop recording action');
+  }
+  function stopRecording() {
+    if (!recording) { message('Not recording'); return; }
+    const acts = storedActions();
+    acts[recording.name] = recording.steps;
+    localStorage.setItem('illustrate-actions', JSON.stringify(acts));
+    message('Saved action "' + recording.name + '" with ' + recording.steps.length + ' step(s)');
+    recording = null;
+  }
+  function playAction() {
+    const acts = storedActions(), names = Object.keys(acts);
+    if (!names.length) { message('No saved actions. Use Start recording action first.'); return; }
+    const name = (prompt('Play which action? Saved: ' + names.join(', ')) || '').trim();
+    if (!acts[name]) { message('No action named "' + name + '"'); return; }
+    let ran = 0, skipped = 0;
+    acts[name].forEach(([menu, label]) => {
+      const item = (MENUS[menu] || []).find(([l]) => l === label);
+      if (item) { item[1](); ran++; } else skipped++;
+    });
+    refresh();
+    message('Played "' + name + '": ' + ran + ' step(s)' + (skipped ? ', ' + skipped + ' skipped' : ''));
+  }
+
+  // ----- Image trace: place a PNG/JPG and convert it to editable paths (ImageTracer.js) -----
+  function svgPathToNodes(d) {
+    const toks = d.match(/[MLCQZmlcqz]|-?\d*\.?\d+(?:e-?\d+)?/g) || [];
+    const parts = []; let cur = null, cmd = '', x = 0, y = 0, i = 0;
+    const num = () => parseFloat(toks[i++]);
+    while (i < toks.length) {
+      if (/[A-Za-z]/.test(toks[i])) cmd = toks[i++];
+      if (cmd === 'M' || cmd === 'm') {
+        x = num(); y = num();
+        cur = { closed: false, nodes: [{ x, y, in: null, out: null }] }; parts.push(cur);
+        cmd = cmd === 'M' ? 'L' : 'l';
+      } else if (cmd === 'L' || cmd === 'l') {
+        x = num(); y = num(); cur.nodes.push({ x, y, in: null, out: null });
+      } else if (cmd === 'C' || cmd === 'c') {
+        const x1 = num(), y1 = num(), x2 = num(), y2 = num(), ex = num(), ey = num();
+        cur.nodes[cur.nodes.length - 1].out = { x: x1, y: y1 };
+        cur.nodes.push({ x: ex, y: ey, in: { x: x2, y: y2 }, out: null }); x = ex; y = ey;
+      } else if (cmd === 'Q' || cmd === 'q') {
+        const qx = num(), qy = num(), ex = num(), ey = num();
+        const p0 = cur.nodes[cur.nodes.length - 1];
+        const c1 = { x: p0.x + 2 / 3 * (qx - p0.x), y: p0.y + 2 / 3 * (qy - p0.y) };
+        const c2 = { x: ex + 2 / 3 * (qx - ex), y: ey + 2 / 3 * (qy - ey) };
+        p0.out = c1; cur.nodes.push({ x: ex, y: ey, in: c2, out: null }); x = ex; y = ey;
+      } else if (cmd === 'Z' || cmd === 'z') {
+        cur.closed = true; cmd = '';
+      } else { i++; }
+    }
+    return parts.map(p => {
+      const n = p.nodes;
+      if (p.closed && n.length > 1 && Math.abs(n[0].x - n[n.length - 1].x) < 1e-6 && Math.abs(n[0].y - n[n.length - 1].y) < 1e-6) {
+        const last = n.pop(); if (last.in) n[0].in = last.in;
+      }
+      return { nodes: n, closed: p.closed };
+    }).filter(p => p.nodes.length > 1);
+  }
+  function placeAndTrace() {
+    const input = $('place-input');
+    input.value = '';
+    input.onchange = () => {
+      const file = input.files && input.files[0];
+      if (!file) return;
+      const colors = Math.round(parseFloat(prompt('How many colours to trace (2 to 64)?', '8')));
+      if (!isFinite(colors) || colors < 2 || colors > 64) return;
+      const url = URL.createObjectURL(file);
+      const img = new Image();
+      img.onload = () => {
+        URL.revokeObjectURL(url);
+        const scale = Math.min(1, 1000 / img.naturalWidth);
+        const c = document.createElement('canvas');
+        c.width = Math.round(img.naturalWidth * scale); c.height = Math.round(img.naturalHeight * scale);
+        const ctx = c.getContext('2d');
+        ctx.drawImage(img, 0, 0, c.width, c.height);
+        const imgd = ctx.getImageData(0, 0, c.width, c.height);
+        const svgText = ImageTracer.imagedataToSVG(imgd, {
+          numberofcolors: colors, colorsampling: 2, colorquantcycles: 3, pathomit: 8,
+          ltres: 1, qtres: 1, roundcoords: 1, strokewidth: 0, linefilter: false, scale: 1
+        });
+        const doc = new DOMParser().parseFromString(svgText, 'image/svg+xml');
+        const template = newShape('rect', 0, 0, 10, 10);
+        const made = [];
+        doc.querySelectorAll('path').forEach(el => {
+          const fill = el.getAttribute('fill') || '#000000';
+          const m = fill.match(/rgb\((\d+),\s*(\d+),\s*(\d+)\)/);
+          const hex = m ? '#' + [m[1], m[2], m[3]].map(v => (+v).toString(16).padStart(2, '0')).join('') : (validHex(fill) ? fill : '#000000');
+          svgPathToNodes(el.getAttribute('d') || '').forEach(part => {
+            made.push(pathShape(template, part, { fill: hex, stroke: '#000000', sw: 0 }));
+          });
+        });
+        if (!made.length) { message('Nothing to trace in that image'); return; }
+        addCopies(made);
+        message('Traced ' + made.length + ' path(s) from ' + file.name);
+      };
+      img.onerror = () => { URL.revokeObjectURL(url); message('That file is not an image I can read'); };
+      img.src = url;
+    };
+    input.click();
   }
 
   // ----- Shape Builder (Paper.js regions) and Offset path (Clipper.js) -----
