@@ -558,6 +558,7 @@
     if (s.op !== 1) body = `<g opacity="${s.op}">${body}</g>`;
     if (s.shadow.on) body = `<g filter="url(#sh${s.id})">${body}</g>`;
     if (s.clipGroup) body = `<g clip-path="url(#c${s.clipGroup})">${body}</g>`;
+    if (s.omask) body = `<g mask="url(#om${s.id})">${body}</g>`;
     if (s.blend && s.blend !== 'normal') body = `<g style="mix-blend-mode:${s.blend}">${body}</g>`;
     return `<g data-id="${s.id}">${body}</g>`;
   }
@@ -582,7 +583,7 @@
     // paths have no stored box: keep x/y/w/h in step with their anchors so the panel shows real values
     shapes.forEach(s => { if (s.type === 'path') { const b = bbox(s); Object.assign(s, { x: b.x, y: b.y, w: b.w, h: b.h }); } });
     const masks = shapes.filter(s => s.isMask);
-    defs.innerHTML = shapes.map(filtersFor).join('') + masks.map(clipPathFor).join('') + shapes.map(meshPattern).join('') + patterns.map(patternDef).join('');
+    defs.innerHTML = shapes.map(filtersFor).join('') + masks.map(clipPathFor).join('') + shapes.map(meshPattern).join('') + shapes.map(omaskDef).join('') + patterns.map(patternDef).join('');
     boardsG.innerHTML = artboards.map(b =>
       `<rect x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}" fill="#ffffff" data-artboard="${b.id}"/>` +
       `<text x="${b.x}" y="${b.y - 10}" font-size="14" font-family="Inter, Arial, sans-serif" fill="#9aa0ad" data-artboard="${b.id}" style="cursor:pointer">${esc(b.name)}</text>`
@@ -896,6 +897,48 @@
       Object.keys(look).forEach(k => { if (look[k] === undefined) delete s[k]; else s[k] = deepCopy(look[k]); });
     }));
     message(`Applied graphic style “${st.name}” to ${sel.length} object(s)`);
+  }
+
+  // ---------- opacity masks ----------
+  // The top selected object becomes a mask: its brightness sets the transparency of the others.
+  // Each target keeps a copy of the mask (omask), so the mask object is hidden while in use.
+  function omaskDef(s) {
+    if (!s.omask) return '';
+    const m = s.omask;
+    return `<mask id="om${s.id}" maskUnits="userSpaceOnUse" x="-100000" y="-100000" width="200000" height="200000"><rect x="-100000" y="-100000" width="200000" height="200000" fill="#000"/>${geom(m, m.fill, 'none', 0)}</mask>`;
+  }
+  function makeOpacityMask() {
+    const sel = selShapes().filter(s => s.type !== 'text');
+    if (sel.length < 2) return message('Select a mask object and at least one object to mask');
+    const ordered = [...sel].sort((a, b) => shapes.indexOf(a) - shapes.indexOf(b));
+    const mask = ordered[ordered.length - 1];
+    const targets = ordered.slice(0, -1);
+    const gid = rid();
+    mutate(() => {
+      const copy = deepCopy({ type: mask.type, x: mask.x, y: mask.y, w: mask.w, h: mask.h, nodes: mask.nodes, closed: mask.closed, sides: mask.sides, star: mask.star, ratio: mask.ratio, fill: mask.fill, stroke: 'none', sw: 0, rx: mask.rx, mesh: undefined, grad: false });
+      copy.gid = gid;
+      shapes = shapes.filter(s => s !== mask);
+      targets.forEach(t => { t.omask = deepCopy(copy); });
+      selIds = targets.map(t => t.id); selId = selIds[0];
+    });
+    message(`Opacity mask made from “${mask.type}”: ${targets.length} object(s) masked by its brightness. Use a grey or white fill to fade; black hides.`);
+  }
+  function releaseOpacityMask() {
+    const targets = selShapes().filter(s => s.omask);
+    if (!targets.length) return message('Select masked objects first');
+    mutate(() => {
+      const done = new Set();
+      targets.forEach(t => {
+        if (!done.has(t.omask.gid)) {
+          done.add(t.omask.gid);
+          const { gid, type, x, y, w, h, nodes, closed, sides, star, ratio, fill, rx } = t.omask;
+          const m = Object.assign(newShape(type, x, y, w, h), { nodes, closed, sides, star, ratio, fill, rx, stroke: 'none', sw: 0 });
+          shapes = [...shapes, m];
+        }
+        delete t.omask;
+      });
+    });
+    message('Released opacity mask');
   }
 
   function newStyle() {
@@ -2475,6 +2518,8 @@
       ['Blend mode…', setBlendMode],
       ['Save graphic style…', saveGraphicStyle],
       ['Apply graphic style…', applyGraphicStyle],
+      ['Make opacity mask', makeOpacityMask],
+      ['Release opacity mask', releaseOpacityMask],
       ['Save fill as swatch…', saveSwatch],
       ['Apply swatch…', applySwatch],
       ['Edit swatch colour…', editSwatch],
