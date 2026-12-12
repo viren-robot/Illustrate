@@ -1454,7 +1454,9 @@
     d3.profile = prof; d3.art = art;
     $('d3-map').disabled = art.length === 0;
     $('d3').hidden = false;
-    if (!d3.renderer) setupD3();
+    if (!d3.renderer) {
+      try { setupD3(); } catch (e) { d3 = null; $('d3').hidden = true; return message('3D view needs WebGL, which this browser does not provide'); }
+    }
     d3Rebuild();
     message(`3D lathe: revolving “${prof.type}” with ${art.length} artwork object(s) available for mapping`);
   }
@@ -1477,7 +1479,6 @@
     canvas.addEventListener('pointerup', () => { d3.dragging = false; });
     canvas.addEventListener('wheel', e => { e.preventDefault(); d3.zoom = Math.max(0.3, Math.min(3, (d3.zoom || 1) * (e.deltaY > 0 ? 1.1 : 0.9))); d3Render(); }, { passive: false });
     ['d3-segments', 'd3-map', 'd3-colour'].forEach(id => $(id).addEventListener('input', d3Rebuild));
-    ['d3-segments', 'd3-map', 'd3-colour'].forEach(id => $(id).addEventListener('change', d3Rebuild));
   }
   // profile points: x = distance from the axis, y = height (bottom to top, so artwork runs up the surface)
   function profilePoints(prof) {
