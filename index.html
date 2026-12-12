@@ -1770,21 +1770,28 @@
   // ---------- print marks and PDF-compatible AI ----------
   // Builds one PDF page per artboard. Bleed adds crop marks, registration targets and a slug line.
   function pdfDocument(bleed, slug) {
+    return makePDF(pdfPages(bleed, slug, null));
+  }
+  // plate: null for colour pages, or 'C' | 'M' | 'Y' | 'K' for a grayscale separation page
+  function pdfPages(bleed, slug, plate) {
     const pad = bleed > 0 ? bleed + 20 : 0;
     const vis = visibleShapes();
     const esc = t => String(t).replace(/[\\()]/g, '\\$&');
-    const pages = artboards.map(b => {
+    const white = plate ? '1 g' : '1 1 1 rg';
+    const black = plate ? '0 G' : '0 0 0 RG';
+    const blackFill = plate ? '0 g' : '0 0 0 rg';
+    return artboards.map(b => {
       const ox = pad, oy = pad;
       const T = (x, y) => [ox + (x - b.x), oy + (b.y + b.h - y)];
       const W = b.w + 2 * pad, H = b.h + 2 * pad;
       let c = '';
       c += `${ox - bleed} ${oy - bleed} ${fmtN(b.w + 2 * bleed)} ${fmtN(b.h + 2 * bleed)} re W n\n`;
-      c += `1 1 1 rg\n${ox - bleed} ${oy - bleed} ${fmtN(b.w + 2 * bleed)} ${fmtN(b.h + 2 * bleed)} re f\n`;
-      vis.forEach(s => { c += pdfShapeOps(s, T); });
+      c += `${white}\n${ox - bleed} ${oy - bleed} ${fmtN(b.w + 2 * bleed)} ${fmtN(b.h + 2 * bleed)} re f\n`;
+      vis.forEach(s => { c += pdfShapeOps(s, T, plate); });
       c += 'Q\n';
       c = 'q\n' + c;
       if (bleed > 0) {
-        c += '0 0 0 RG 0.5 w\n';
+        c += `${black} 0.5 w\n`;
         [[ox, oy], [ox + b.w, oy], [ox, oy + b.h], [ox + b.w, oy + b.h]].forEach(([cx, cy]) => {
           const sx = cx === ox ? -1 : 1, sy = cy === oy ? -1 : 1;
           c += `${fmtN(cx + sx * (bleed + 3))} ${fmtN(cy)} m ${fmtN(cx + sx * (bleed + 17))} ${fmtN(cy)} l S\n`;
@@ -1803,12 +1810,19 @@
         reg(ox - bleed - 10, oy + b.h / 2); reg(ox + b.w + bleed + 10, oy + b.h / 2);
         if (slug) {
           const text = `${slug} | ${b.name} | ${b.w} x ${b.h} | bleed ${bleed} | ${new Date().toISOString().slice(0, 10)}`;
-          c += `0 0 0 rg BT /F1 6 Tf ${fmtN(ox)} 5 Td (${esc(text)}) Tj ET\n`;
+          c += `${blackFill} BT /F1 6 Tf ${fmtN(ox)} 5 Td (${esc(text)}) Tj ET\n`;
         }
       }
       return { w: W, h: H, trim: [ox, oy, ox + b.w, oy + b.h], content: c };
     });
-    return makePDF(pages);
+  }
+  // One page per artboard per plate: cyan, magenta, yellow and black, in that order
+  function exportSeparations() {
+    const bleed = parseFloat(prompt('Bleed in document units (0 = none; 9 is about 3 mm):', '9'));
+    if (!isFinite(bleed) || bleed < 0) return;
+    const pages = ['C', 'M', 'Y', 'K'].flatMap(p => pdfPages(bleed, `Illustrate ${p} plate`, p));
+    download('illustrate-separations.pdf', new Blob([makePDF(pages)], { type: 'application/pdf' }));
+    message(`Separations PDF: ${pages.length} page(s), one per plate. Plates are approximate: split from RGB, not an ICC profile.`);
   }
   function exportPDF(fileName = 'illustrate.pdf') {
     const bleed = parseFloat(prompt('Bleed in document units (0 = none; 9 is about 3 mm). Crop marks, registration marks and a slug line are added when bleed is above 0:', '9'));
@@ -3204,6 +3218,7 @@
       ['Stop recording action', stopRecording],
       ['Play action…', playAction],
       ['Export PDF (all artboards)…', exportPDF],
+      ['Export separations PDF (C, M, Y, K)…', exportSeparations],
       ['Export EPS', exportEPS],
       ['Export DXF', exportDXF],
       ['Export TIFF', exportTIFF],
@@ -3517,12 +3532,25 @@
   }
   const strokeOn = s => !(s.widths && s.widths.length) && validHex(s.stroke) && s.sw > 0;
   const paintHex = s => (s.widths && s.widths.length) ? widthColor(s) : s.fill;
-  function pdfShapeOps(s, T) {
+  // Ink coverage of one plate as a grey level: 1 = paper, 0 = full ink.
+  // Same split as the on-screen separation preview.
+  function plateGrey(hex, plate) {
+    const [r, g, b] = rgbOf(hex);
+    const v = plate === 'C' ? r : plate === 'M' ? g : plate === 'Y' ? b : 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    return fmtN(Math.min(1, Math.max(0, v)));
+  }
+  function pdfShapeOps(s, T, plate) {
     const parts = docParts(s);
     if (!parts.length) return '';
-    const [r, g, b] = rgbOf(paintHex(s)).map(fmtN);
-    let ops = `${r} ${g} ${b} rg\n`;
-    if (strokeOn(s)) { const [sr, sg, sb] = rgbOf(s.stroke).map(fmtN); ops += `${sr} ${sg} ${sb} RG\n${fmtN(s.sw)} w\n`; }
+    let ops;
+    if (plate) {
+      ops = `${plateGrey(paintHex(s), plate)} g\n`;
+      if (strokeOn(s)) ops += `${plateGrey(s.stroke, plate)} G\n${fmtN(s.sw)} w\n`;
+    } else {
+      const [r, g, b] = rgbOf(paintHex(s)).map(fmtN);
+      ops = `${r} ${g} ${b} rg\n`;
+      if (strokeOn(s)) { const [sr, sg, sb] = rgbOf(s.stroke).map(fmtN); ops += `${sr} ${sg} ${sb} RG\n${fmtN(s.sw)} w\n`; }
+    }
     return ops + pdfPathOps(parts, T) + (strokeOn(s) ? 'B\n' : 'f\n');
   }
   function psShapeOps(s, T) {
