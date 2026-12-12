@@ -1179,6 +1179,13 @@
     setGroupProp('op', Math.max(0, Math.min(100, v)) / 100);
     message(`Group opacity ${Math.max(0, Math.min(100, v))}%`);
   }
+  function groupKnockout() {
+    const cur = selShapes().find(s => s.tg);
+    if (!cur) return message('Select an object in a group first');
+    const on = !cur.tg.knock;
+    setGroupProp('knock', on);
+    message(on ? 'Knockout on: members cut out the members above them' : 'Knockout off');
+  }
   function groupBlend() {
     const cur = selShapes().find(s => s.tg);
     if (!cur) return message('Select an object in a group first');
@@ -1197,7 +1204,19 @@
       let j = i;
       while (j < list.length && list[j].tg && list[j].tg.id === g.id) j++;
       const bl = g.blend && g.blend !== 'normal' ? `mix-blend-mode:${g.blend};` : '';
-      out += `<g style="isolation:isolate;${bl}" opacity="${g.op ?? 1}">${list.slice(i, j).map(shapeMarkup).join('')}</g>`;
+      const run = list.slice(i, j);
+      let inner = '';
+      if (g.knock) {
+        // knockout: each member is cut out wherever a member above it is drawn
+        run.forEach((m, k) => {
+          const above = run.slice(k + 1);
+          if (!above.length) { inner += shapeMarkup(m); return; }
+          const id = `kn${g.id}_${k}`;
+          const holes = above.map(a => geom(a, '#000000', 'none', 0)).join('');
+          inner += `<mask id="${id}" maskUnits="userSpaceOnUse" x="-100000" y="-100000" width="200000" height="200000"><rect x="-100000" y="-100000" width="200000" height="200000" fill="#fff"/>${holes}</mask><g mask="url(#${id})">${shapeMarkup(m)}</g>`;
+        });
+      } else inner = run.map(shapeMarkup).join('');
+      out += `<g style="isolation:isolate;${bl}" opacity="${g.op ?? 1}">${inner}</g>`;
       i = j;
     }
     return out;
@@ -2810,6 +2829,7 @@
       ['Select group', selectGroup],
       ['Group opacity…', groupOpacity],
       ['Group blend mode…', groupBlend],
+      ['Knockout group (toggle)', groupKnockout],
       ['Art brush…', artBrush],
       ['Make opacity mask', makeOpacityMask],
       ['Release opacity mask', releaseOpacityMask],
