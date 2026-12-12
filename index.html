@@ -10,6 +10,7 @@
 <script src="vendor/opentype.min.js"></script>
 <script src="vendor/three.min.js"></script>
 <style>
+@font-face { font-family: 'Illustrate Inter'; src: url('vendor/fonts/InterVariable.ttf') format('truetype'); font-weight: 100 900; }
   /* Own palette: neutral dark workspace, docked panels, one blue accent */
   :root { --bg:#021734; --panel:#06213f; --line:#34667b; --text:#e8f4fa; --muted:#37a0c6; --accent:#00abfe; }
   #ctrlbar { display:flex; align-items:center; gap:10px; height:40px; padding:0 12px; background:var(--panel); border-bottom:1px solid var(--line); font-size:12px; }
@@ -489,7 +490,7 @@
       case 'image':
         return `<image href="${s.src}" x="${s.x}" y="${s.y}" width="${s.w}" height="${s.h}" preserveAspectRatio="none"/>`;
       case 'text':
-        return `<text x="${s.x}" y="${s.y + s.fs}" font-size="${s.fs}" font-family="${esc(s.font || 'Inter, Helvetica, Arial, sans-serif')}" font-weight="${s.weight || 800}" letter-spacing="${s.ls || 0}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${s.otf ? ` style="font-feature-settings:${Object.entries(s.otf).map(([t, on]) => `"${t}" ${on ? 1 : 0}`).join(', ')}"` : ''}>${esc(s.text)}</text>`;
+        return `<text x="${s.x}" y="${s.y + s.fs}" font-size="${s.fs}" font-family="${esc(s.font || 'Inter, Helvetica, Arial, sans-serif')}" font-weight="${s.weight || 800}" letter-spacing="${s.ls || 0}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${s.axes ? ` font-family="'Illustrate Inter'" font-weight="${s.axes.wght}" style="font-variation-settings:'wght' ${s.axes.wght}, 'opsz' ${s.axes.opsz}"` : s.otf ? ` style="font-feature-settings:${Object.entries(s.otf).map(([t, on]) => `"${t}" ${on ? 1 : 0}`).join(', ')}"` : ''}>${esc(s.text)}</text>`;
     }
     return '';
   }
@@ -2654,6 +2655,17 @@
     } catch (e) { console.warn('OpenType shaping unavailable, using basic layout:', e.message); }
     return HB;
   })();
+  // Bundled variable font (Inter, OFL): outlines and layout at the chosen weight and optical size.
+  let VAR = null, activeAxes = null;
+  const varReady = (async () => {
+    try {
+      await hbReady;
+      if (!HB) return null;
+      const data = await (await fetch('vendor/fonts/InterVariable.ttf')).arrayBuffer();
+      VAR = { ot: opentype.parse(data.slice(0)), hb: new HB.Font(new HB.Face(new HB.Blob(data))) };
+    } catch (e) { console.warn('Variable font unavailable:', e.message); }
+    return VAR;
+  })();
   async function needFont() {
     await fontReady;
     if (!FONT) { message('Type tools need the bundled font. Run the app with run.bat (localhost), not by opening the file directly.'); return false; }
@@ -2676,16 +2688,19 @@
   }
   // Shape with HarfBuzz: ligatures, alternates and kerning come from the font, plus per-object feature switches.
   function hbRun(text, fs, ls) {
-    const k = fs / FONT.unitsPerEm, items = [];
+    const useVar = !!(activeAxes && VAR);
+    const ot = useVar ? VAR.ot : FONT, hbf = useVar ? VAR.hb : HBFONT;
+    const k = fs / ot.unitsPerEm, items = [];
+    if (useVar) hbf.setVariations(Object.entries(activeAxes).map(([t, v]) => new HB.Variation(t, v)));
     const feats = Object.entries(Object.assign({ kern: typeKern }, activeOtf || {}))
       .map(([tag, on]) => new HB.Feature(tag, on ? 1 : 0));
     const buf = new HB.Buffer();
     buf.addText(text); buf.guessSegmentProperties();
-    HB.shape(HBFONT, buf, feats);
+    HB.shape(hbf, buf, feats);
     const infos = buf.getGlyphInfos(), pos = buf.getGlyphPositions();
     let x = 0;
     infos.forEach((inf, i) => {
-      items.push({ g: FONT.glyphs.get(inf.codepoint), x: x + pos[i].xOffset * k });
+      items.push({ g: ot.glyphs.get(inf.codepoint), gid: inf.codepoint, hb: useVar ? hbf : null, x: x + pos[i].xOffset * k });
       x += pos[i].xAdvance * k + (ls || 0);
     });
     if (buf.destroy) buf.destroy();
@@ -2707,12 +2722,31 @@
   // maxX (optional) drops glyphs that start beyond it (used for type on a path).
   function outlineParts(text, fs, ls, place, maxX = Infinity) {
     const parts = [];
-    glyphRun(text, fs, ls).items.forEach(({ g, x }) => {
-      if (x > maxX) return;
-      const cmds = g.getPath(0, 0, fs).commands;
-      if (cmds.length) glyphParts(cmds, place(x)).forEach(p => parts.push(p));
+    glyphRun(text, fs, ls).items.forEach(it => {
+      if (it.x > maxX) return;
+      const cmds = it.hb ? hbCmds(it.hb, it.gid, fs / VAR.ot.unitsPerEm) : it.g.getPath(0, 0, fs).commands;
+      if (cmds.length) glyphParts(cmds, place(it.x)).forEach(p => parts.push(p));
     });
     return parts;
+  }
+  // HarfBuzz outline (font units, y up) converted to the same command format opentype.js uses (px, y down)
+  function hbCmds(hbf, gid, k) {
+    const out = [], arity = { M: 2, L: 2, Q: 4, C: 6 };
+    const re = /([MLQCZ])([^MLQCZ]*)/g;
+    let m;
+    while ((m = re.exec(hbf.glyphToPath(gid)))) {
+      if (m[1] === 'Z') { out.push({ type: 'Z' }); continue; }
+      const n = m[2].trim().split(/[\s,]+/).filter(Boolean).map(Number);
+      const a = arity[m[1]];
+      for (let i = 0; i + a <= n.length; i += a) {
+        const q = [];
+        for (let j = 0; j < a; j += 2) q.push(n[i + j] * k, -n[i + j + 1] * k);
+        if (m[1] === 'M' || m[1] === 'L') out.push({ type: m[1], x: q[0], y: q[1] });
+        else if (m[1] === 'Q') out.push({ type: 'Q', x1: q[0], y1: q[1], x: q[2], y: q[3] });
+        else out.push({ type: 'C', x1: q[0], y1: q[1], x2: q[2], y2: q[3], x: q[4], y: q[5] });
+      }
+    }
+    return out;
   }
   // all contours in one node list; holes keep their winding so the fill rule cuts them out
   const joinParts = parts => parts.flatMap(p => p.nodes.map((n, i) => (i === 0 ? { ...n, sub: true } : n)));
@@ -2746,6 +2780,24 @@
   }
   const textSel = () => selShapes().filter(s => s.type === 'text');
 
+  // Variable font axes for the selected text (bundled Inter): weight 100-900 and optical size 14-32.
+  function setVariableAxes() {
+    const txt = textSel();
+    if (!txt.length) return message('Select text objects first');
+    const cur = txt[0].axes ? `wght ${txt[0].axes.wght}, opsz ${txt[0].axes.opsz}` : 'wght 400, opsz 14';
+    const raw = prompt('Variable font axes: "wght 100-900" (weight) and "opsz 14-32" (optical size). Leave empty to use the default font:', cur);
+    if (raw === null) return;
+    if (!raw.trim()) { mutate(() => txt.forEach(s => { delete s.axes; })); return message('Back to the default font'); }
+    const axes = { wght: 400, opsz: 14 };
+    raw.split(',').map(x => x.trim()).forEach(part => {
+      const [tag, val] = part.split(/\s+/);
+      if (tag === 'wght' || tag === 'opsz') axes[tag] = parseFloat(val);
+    });
+    axes.wght = Math.max(100, Math.min(900, axes.wght || 400));
+    axes.opsz = Math.max(14, Math.min(32, axes.opsz || 14));
+    mutate(() => txt.forEach(s => { s.axes = { ...axes }; s.weight = String(axes.wght); }));
+    message(`Variable font set: weight ${axes.wght}, optical size ${axes.opsz}`);
+  }
   // OpenType features for the selected text: e.g. "liga off, smcp on, salt on". Applies to outlines and the preview.
   function setOpenTypeFeatures() {
     const txt = textSel();
@@ -2768,7 +2820,7 @@
     if (!texts.length) return message('Select one or more text objects first');
     mutate(() => {
       const ids = texts.map(s => {
-        activeOtf = s.otf || null;
+        activeOtf = s.otf || null; activeAxes = s.axes || null;
         const nodes = joinParts(outlineParts(s.text, s.fs, s.ls, straightPlace(s.x, s.y + s.fs)));
         return swapShape(s, outlineShape(s, nodes)).id;
       });
@@ -2779,7 +2831,7 @@
 
   async function typeOnPath() {
     if (!await needFont()) return;
-    activeOtf = (selShapes().find(s => s.type === 'text') || {}).otf || null;
+    { const t0 = selShapes().find(s => s.type === 'text') || {}; activeOtf = t0.otf || null; activeAxes = t0.axes || null; }
     const sel = selShapes();
     const txt = sel.find(s => s.type === 'text');
     const pth = sel.find(s => s.type === 'path' && s !== txt);
@@ -2801,7 +2853,7 @@
 
   async function areaType() {
     if (!await needFont()) return;
-    activeOtf = (selShapes().find(s => s.type === 'text') || {}).otf || null;
+    { const t0 = selShapes().find(s => s.type === 'text') || {}; activeOtf = t0.otf || null; activeAxes = t0.axes || null; }
     const sel = selShapes();
     const txt = sel.find(s => s.type === 'text');
     const frame = sel.find(s => s !== txt && (s.type !== 'path' || s.closed));
@@ -2918,6 +2970,7 @@
       ['Edit style…', editStyle],
       ['Create outlines', createOutlines],
       ['OpenType features…', setOpenTypeFeatures],
+      ['Variable font axes…', setVariableAxes],
       ['Type on a path…', typeOnPath],
       ['Area type in shape', areaType],
       ['Toggle kerning', toggleKerning]
