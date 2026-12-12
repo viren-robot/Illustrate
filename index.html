@@ -8,6 +8,7 @@
 <script src="vendor/clipper.js"></script>
 <script src="vendor/imagetracer.js"></script>
 <script src="vendor/opentype.min.js"></script>
+<script src="vendor/three.min.js"></script>
 <style>
   /* Own palette: neutral dark workspace, docked panels, one blue accent */
   :root { --bg:#021734; --panel:#06213f; --line:#34667b; --text:#e8f4fa; --muted:#37a0c6; --accent:#00abfe; }
@@ -72,6 +73,11 @@
   .ap-row input[type=number] { width:48px; }
   .ap-row input[type=text] { width:70px; }
   .ap-row button { padding:1px 5px; }
+  #d3 { position:fixed; inset:30px; z-index:60; background:#021734; border:1px solid var(--line); border-radius:6px; padding:10px; display:flex; flex-direction:column; gap:8px; box-shadow:0 20px 60px rgba(0,0,0,.6); }
+  #d3[hidden] { display:none; }
+  .d3-bar { display:flex; gap:12px; align-items:center; flex-wrap:wrap; }
+  .d3-bar input[type=number] { width:70px; }
+  #d3-canvas { flex:1; min-height:0; width:100%; border-radius:4px; cursor:grab; }
   aside { width:300px; background:var(--panel); border-left:1px solid var(--line); overflow-y:auto; padding:10px 12px 40px; }
   aside h3 { margin:14px 0 6px; font-size:11px; text-transform:uppercase; letter-spacing:.8px; color:var(--muted); }
   label.row { display:grid; grid-template-columns: 96px 1fr; align-items:center; gap:8px; margin:5px 0; }
@@ -308,6 +314,18 @@
     </p>
   </aside>
 </main>
+<div id="d3" hidden>
+  <div class="d3-bar"><strong>3D lathe and surface mapping</strong>
+    <label>Segments <input id="d3-segments" type="range" min="8" max="128" value="48"> <span id="d3-segments-label">48</span></label>
+    <label>Axis x <input id="d3-axis" type="number" placeholder="auto"></label>
+    <label>Surface <select id="d3-map"><option value="flat">Flat colour</option><option value="art">Map selected artwork</option></select></label>
+    <label>Colour <input id="d3-colour" type="color" value="#4f8cff"></label>
+    <span class="spacer"></span>
+    <button id="d3-place">Place view on artboard</button><button id="d3-close">Close</button>
+  </div>
+  <canvas id="d3-canvas"></canvas>
+  <div class="hint">Drag to rotate. Scroll to zoom. The profile is revolved around the axis; the surface shows the selected artwork when mapping is on.</div>
+</div>
 <input type="file" id="place-input" accept="image/*" style="display:none">
 <div id="projmodal">
   <div class="box">
@@ -467,6 +485,8 @@
         return `<path d="${nodesToD(s.nodes, s.closed)}" ${f}/>`;
       case 'line':
         return `<line x1="${s.x}" y1="${s.y}" x2="${s.x + s.w}" y2="${s.y + s.h}" stroke="${fill}" stroke-width="${Math.max(2, sw || 6)}" stroke-linecap="round"/>`;
+      case 'image':
+        return `<image href="${s.src}" x="${s.x}" y="${s.y}" width="${s.w}" height="${s.h}" preserveAspectRatio="none"/>`;
       case 'text':
         return `<text x="${s.x}" y="${s.y + s.fs}" font-size="${s.fs}" font-family="${esc(s.font || 'Inter, Helvetica, Arial, sans-serif')}" font-weight="${s.weight || 800}" letter-spacing="${s.ls || 0}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}">${esc(s.text)}</text>`;
     }
@@ -1158,7 +1178,7 @@
     if (!['grid', 'brick'].includes(type)) return message('Tile type must be grid or brick');
     const name = prompt('Pattern name:', 'Pattern ' + (patterns.length + 1));
     if (!name || !name.trim()) return;
-    const bs = sel.map(bbox);
+    const bs = sel.map(s => bbox(s));
     const x0 = Math.min(...bs.map(b => b.x)), y0 = Math.min(...bs.map(b => b.y));
     const x1 = Math.max(...bs.map(b => b.x + b.w)), y1 = Math.max(...bs.map(b => b.y + b.h));
     const items = sel.map(s => { const c = clone(s); moveTo(c, s, -x0, -y0); return c; });
@@ -1416,7 +1436,123 @@
     if (act === 'down' && i > 0) mutate(() => { [s.paint[i], s.paint[i - 1]] = [s.paint[i - 1], s.paint[i]]; });
   });
   $('ap-add-fill').onclick = () => addPaintLayer('fill');
+  $('d3-place').onclick = () => d3Place();
+  $('d3-close').onclick = () => d3Close();
   $('ap-add-stroke').onclick = () => addPaintLayer('stroke');
+
+  // ---------- 3D lathe and surface mapping (three.js, MIT) ----------
+  // The profile path is revolved around a vertical axis. The selected artwork can be
+  // wrapped onto the result. The view is placed on the artboard as an image.
+  let d3 = null;   // { renderer, scene, camera, mesh, profile, art, rot: {x, y}, dragging, last }
+  function lathe3D() {
+    if (typeof THREE === 'undefined') return message('3D engine (three.js) did not load. Check the vendor folder.');
+    const sel = selShapes();
+    const prof = sel.find(s => s.type === 'path' && s.nodes.length > 1);
+    if (!prof) return message('Select an open or closed path to use as the profile, then open 3D lathe');
+    const art = sel.filter(s => s !== prof && s.type !== 'text');
+    d3 = d3 || { rot: { x: -0.25, y: 0.6 } };
+    d3.profile = prof; d3.art = art;
+    $('d3-map').disabled = art.length === 0;
+    $('d3').hidden = false;
+    if (!d3.renderer) setupD3();
+    d3Rebuild();
+    message(`3D lathe: revolving “${prof.type}” with ${art.length} artwork object(s) available for mapping`);
+  }
+  function setupD3() {
+    const canvas = $('d3-canvas');
+    d3.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, preserveDrawingBuffer: true });
+    d3.renderer.setPixelRatio(1);
+    d3.scene = new THREE.Scene();
+    d3.scene.background = new THREE.Color(0x06213f);
+    d3.camera = new THREE.PerspectiveCamera(35, 1, 1, 10000);
+    d3.scene.add(new THREE.AmbientLight(0xffffff, 0.55));
+    const key = new THREE.DirectionalLight(0xffffff, 0.9); key.position.set(300, 400, 500); d3.scene.add(key);
+    canvas.addEventListener('pointerdown', e => { d3.dragging = true; d3.last = { x: e.clientX, y: e.clientY }; canvas.setPointerCapture(e.pointerId); });
+    canvas.addEventListener('pointermove', e => {
+      if (!d3.dragging) return;
+      d3.rot.y += (e.clientX - d3.last.x) * 0.01;
+      d3.rot.x = Math.max(-1.5, Math.min(1.5, d3.rot.x + (e.clientY - d3.last.y) * 0.01));
+      d3.last = { x: e.clientX, y: e.clientY }; d3Render();
+    });
+    canvas.addEventListener('pointerup', () => { d3.dragging = false; });
+    canvas.addEventListener('wheel', e => { e.preventDefault(); d3.zoom = Math.max(0.3, Math.min(3, (d3.zoom || 1) * (e.deltaY > 0 ? 1.1 : 0.9))); d3Render(); }, { passive: false });
+    ['d3-segments', 'd3-map', 'd3-colour'].forEach(id => $(id).addEventListener('input', d3Rebuild));
+    ['d3-segments', 'd3-map', 'd3-colour'].forEach(id => $(id).addEventListener('change', d3Rebuild));
+  }
+  // profile points: x = distance from the axis, y = height (bottom to top, so artwork runs up the surface)
+  function profilePoints(prof) {
+    const b = bbox(prof);
+    const axis = parseFloat($('d3-axis').value);
+    const ax = isFinite(axis) ? axis : b.x;
+    const pts = (prof.type === 'path' ? prof.nodes : joinParts(docParts(prof))).map(n => new THREE.Vector2(Math.max(0, n.x - ax), b.y + b.h - n.y));
+    pts.sort((a, c) => a.y - c.y);
+    return pts;
+  }
+  function artworkTexture(art) {
+    const boxes = art.map(s => bbox(s));
+    const x0 = Math.min(...boxes.map(b => b.x)), y0 = Math.min(...boxes.map(b => b.y));
+    const x1 = Math.max(...boxes.map(b => b.x + b.w)), y1 = Math.max(...boxes.map(b => b.y + b.h));
+    const W = 1024, H = Math.max(2, Math.round(1024 * (y1 - y0) / Math.max(1, x1 - x0)));
+
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="${W}" height="${H}" viewBox="${x0} ${y0} ${x1 - x0} ${y1 - y0}"><defs>${defs.innerHTML}</defs>${art.map(shapeMarkup).join('')}</svg>`;
+    return rasterSvg(svg, W, H).then(data => {
+      const cv = document.createElement('canvas'); cv.width = W; cv.height = H;
+      cv.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(data), W, H), 0, 0);
+      const t = new THREE.CanvasTexture(cv);
+      t.wrapS = THREE.RepeatWrapping;
+      return t;
+    });
+  }
+  let d3Token = 0;
+  async function d3Rebuild() {
+    if (!d3 || !d3.renderer || $('d3').hidden) return;
+    const token = ++d3Token;
+    const pts = profilePoints(d3.profile);
+    if (pts.length < 2) return message('The profile needs at least two points');
+    const seg = Math.round(parseFloat($('d3-segments').value) || 48);
+    $('d3-segments-label').textContent = seg;
+    const geo = new THREE.LatheGeometry(pts, seg);
+    let material;
+    if ($('d3-map').value === 'art' && d3.art.length) {
+      const tex = await artworkTexture(d3.art);
+      if (token !== d3Token) { tex.dispose(); return; }
+      material = new THREE.MeshStandardMaterial({ map: tex, side: THREE.DoubleSide });
+    } else {
+      material = new THREE.MeshStandardMaterial({ color: $('d3-colour').value, side: THREE.DoubleSide });
+    }
+    if (d3.mesh) { d3.scene.remove(d3.mesh); d3.mesh.geometry.dispose(); if (d3.mesh.material.map) d3.mesh.material.map.dispose(); d3.mesh.material.dispose(); }
+    d3.mesh = new THREE.Mesh(geo, material);
+    d3.scene.add(d3.mesh);
+    geo.computeBoundingSphere();
+    d3.radius = geo.boundingSphere.radius || 100;
+    d3.center = geo.boundingSphere.center.clone();
+    d3Render();
+  }
+  function d3Render() {
+    if (!d3 || !d3.renderer || !d3.mesh) return;
+    const canvas = d3.renderer.domElement;
+    const w = canvas.clientWidth || 800, h = canvas.clientHeight || 500;
+    d3.renderer.setSize(w, h, false);
+    d3.camera.aspect = w / h; d3.camera.updateProjectionMatrix();
+    const dist = d3.radius * 3.2 * (d3.zoom || 1);
+    d3.camera.position.set(0, d3.radius * 0.25, dist);
+    d3.camera.lookAt(0, 0, 0);
+    d3.mesh.rotation.set(d3.rot.x, d3.rot.y, 0);
+    d3.mesh.position.set(-d3.center.x, -d3.center.y, -d3.center.z);
+    d3.renderer.render(d3.scene, d3.camera);
+  }
+  function d3Close() { $('d3').hidden = true; }
+  function d3Place() {
+    if (!d3 || !d3.renderer || !d3.mesh) return message('Open 3D lathe first');
+    d3Render();
+    const src = d3.renderer.domElement.toDataURL('image/png');
+    const ab = activeBox(), w = Math.round(Math.min(480, ab.w * 0.6)), h = Math.round(w * (d3.renderer.domElement.height / d3.renderer.domElement.width));
+    const s = newShape('image', ab.x + (ab.w - w) / 2, ab.y + (ab.h - h) / 2, w, h);
+    s.src = src;
+    mutate(() => { shapes.push(s); selIds = [s.id]; selId = s.id; });
+    d3Close();
+    message('3D view placed on the artboard as an image (it is a picture, not vectors)');
+  }
 
   // ---------- rulers and guides ----------
   // Guides are part of the document: they are saved with the project and undoable.
@@ -2300,7 +2436,8 @@
       ['Update symbol from selection…', updateSymbol],
       ['Make pattern from selection…', makePattern],
       ['Fill with pattern…', fillWithPattern],
-      ['Round corners…', roundCorners],
+      ['3D lathe and surface mapping…', lathe3D],
+    ['Round corners…', roundCorners],
       ['Make mesh gradient', makeMesh],
       ['Remove mesh gradient', removeMesh],
       ['Bring to front', clickBtn('btn-front')],
@@ -2679,7 +2816,7 @@
     return c;
   }
   function unionBox(list) {
-    const bs = list.map(bbox);
+    const bs = list.map(s => bbox(s));
     const x0 = Math.min(...bs.map(b => b.x)), y0 = Math.min(...bs.map(b => b.y));
     const x1 = Math.max(...bs.map(b => b.x + b.w)), y1 = Math.max(...bs.map(b => b.y + b.h));
     return { x: x0, y: y0, w: x1 - x0, h: y1 - y0, cx: (x0 + x1) / 2, cy: (y0 + y1) / 2 };
