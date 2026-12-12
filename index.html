@@ -638,7 +638,8 @@
       `<rect x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}" fill="#ffffff" data-artboard="${b.id}"/>` +
       `<text x="${b.x}" y="${b.y - 10}" font-size="14" font-family="Inter, Arial, sans-serif" fill="#9aa0ad" data-artboard="${b.id}" style="cursor:pointer">${esc(b.name)}</text>`
     ).join('');
-    content.innerHTML = contentMarkup(shapes.filter(s => !s.isMask && !s.lpHidden && layerOf(s).visible && (!isolateSet || isolateSet.has(s.id))));
+    const processPlate = viewPrefs.plate && viewPrefs.plate !== 'all';
+    content.innerHTML = contentMarkup(shapes.filter(s => !s.isMask && !s.lpHidden && layerOf(s).visible && (!isolateSet || isolateSet.has(s.id)) && !(processPlate && isSpotShape(s))));
     if (viewPrefs.plate && viewPrefs.plate !== 'all') content.setAttribute('filter', `url(#plate-${viewPrefs.plate})`);
     else content.removeAttribute('filter');
     setViewBox();
@@ -1628,6 +1629,16 @@
     mutate(() => sel.forEach(s => { s.fill = sw.c; s.swatchId = sw.id; }));
     message(`Applied “${sw.name}”`);
   }
+  // A spot swatch prints on its own plate in separations; its objects are left off the CMYK plates
+  const isSpotShape = s => { const sw = s.swatchId && swatches.find(x => x.id === s.swatchId); return !!(sw && sw.spot); };
+  function toggleSpotSwatch() {
+    if (!swatches.length) return message('No swatches yet. Save a fill as a swatch first');
+    const name = prompt('Make which swatch a spot colour? (type its name; type it again to turn spot off)\n' + swatches.map(x => x.name).join('\n'), swatches[0].name);
+    const sw = swatchNamed(name);
+    if (!sw) return message('No swatch with that name');
+    mutate(() => { if (sw.spot) delete sw.spot; else sw.spot = true; });
+    message(sw.spot ? `“${sw.name}” is a spot colour: it gets its own plate in separations` : `“${sw.name}” is process colour again`);
+  }
   function editSwatch() {
     if (!swatches.length) return message('No swatches yet');
     const name = prompt('Edit which swatch?\n' + swatches.map(x => x.name).join('\n'), swatches[0].name);
@@ -1820,9 +1831,11 @@
   function exportSeparations() {
     const bleed = parseFloat(prompt('Bleed in document units (0 = none; 9 is about 3 mm):', '9'));
     if (!isFinite(bleed) || bleed < 0) return;
-    const pages = ['C', 'M', 'Y', 'K'].flatMap(p => pdfPages(bleed, `Illustrate ${p} plate`, p));
+    const spots = swatches.filter(sw => sw.spot && shapes.some(s => s.swatchId === sw.id));
+    const pages = ['C', 'M', 'Y', 'K'].flatMap(p => pdfPages(bleed, `Illustrate ${p} plate`, p))
+      .concat(spots.flatMap(sw => pdfPages(bleed, `Illustrate spot: ${sw.name}`, { id: sw.id })));
     download('illustrate-separations.pdf', new Blob([makePDF(pages)], { type: 'application/pdf' }));
-    message(`Separations PDF: ${pages.length} page(s), one per plate. Plates are approximate: split from RGB, not an ICC profile.`);
+    message(`Separations PDF: ${pages.length} page(s): C, M, Y, K${spots.length ? ' and ' + spots.length + ' spot plate(s)' : ''}. Process plates are approximate (split from RGB, not an ICC profile).`);
   }
   function exportPDF(fileName = 'illustrate.pdf') {
     const bleed = parseFloat(prompt('Bleed in document units (0 = none; 9 is about 3 mm). Crop marks, registration marks and a slug line are added when bleed is above 0:', '9'));
@@ -3264,6 +3277,7 @@
       ['Save fill as swatch…', saveSwatch],
       ['Apply swatch…', applySwatch],
       ['Edit swatch colour…', editSwatch],
+      ['Toggle spot colour…', toggleSpotSwatch],
       ['Make symbol from selection…', makeSymbol],
       ['Place symbol…', placeSymbol],
       ['Update symbol from selection…', updateSymbol],
@@ -3543,7 +3557,12 @@
     const parts = docParts(s);
     if (!parts.length) return '';
     let ops;
-    if (plate) {
+    if (plate && typeof plate === 'object') {
+      // spot plate: objects with this swatch print full ink, everything else is left off
+      if (s.swatchId !== plate.id) return '';
+      ops = '0 g\n';
+    } else if (plate) {
+      if (isSpotShape(s)) return '';
       ops = `${plateGrey(paintHex(s), plate)} g\n`;
       if (strokeOn(s)) ops += `${plateGrey(s.stroke, plate)} G\n${fmtN(s.sw)} w\n`;
     } else {
