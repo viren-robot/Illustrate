@@ -2020,6 +2020,7 @@
   $('ap-add-fill').onclick = () => addPaintLayer('fill');
   $('d3-place').onclick = () => d3Place();
   setupGlyphPanel();
+  setTimeout(restoreCmykProfile, 0); // after the whole script has run
   $('d3-close').onclick = () => d3Close();
   $('ap-add-stroke').onclick = () => addPaintLayer('stroke');
 
@@ -3601,6 +3602,28 @@
     await cmsLoading;
     return !!cmsLib;
   }
+  // The loaded profile is also kept in IndexedDB, so it survives a page reload
+  const profileDb = () => new Promise((res, rej) => {
+    const req = indexedDB.open('illustrate', 1);
+    req.onupgradeneeded = () => req.result.createObjectStore('profiles');
+    req.onsuccess = () => res(req.result);
+    req.onerror = () => rej(req.error);
+  });
+  async function saveCmykProfile(bytes, name) {
+    const db = await profileDb();
+    await new Promise((res, rej) => { const tx = db.transaction('profiles', 'readwrite'); tx.objectStore('profiles').put({ bytes, name }, 'cmyk'); tx.oncomplete = res; tx.onerror = () => rej(tx.error); });
+    db.close();
+  }
+  async function restoreCmykProfile() {
+    try {
+      const db = await profileDb();
+      const rec = await new Promise((res, rej) => { const q = db.transaction('profiles').objectStore('profiles').get('cmyk'); q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error); });
+      db.close();
+      if (!rec || !await cmsReady()) return;
+      setCmykProfile(new Uint8Array(rec.bytes), rec.name);
+      message(`CMYK profile “${rec.name}” restored`);
+    } catch (e) { console.warn('CMYK profile not restored', e); }
+  }
   function setCmykProfile(bytes, name) {
     const L = cmsLib.lib;
     const prof = L.cmsOpenProfileFromMem(bytes, bytes.byteLength);
@@ -3665,7 +3688,9 @@
       if (!file) return;
       if (!await cmsReady()) return message('The colour engine did not load. Run the editor through run.bat');
       try {
-        setCmykProfile(new Uint8Array(await file.arrayBuffer()), file.name);
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        setCmykProfile(bytes, file.name);
+        await saveCmykProfile(bytes, file.name).catch(e => console.warn('profile not saved', e));
         message(`CMYK profile “${file.name}” loaded. Colours now convert with it, and CMYK export and separations use it.`);
       } catch (e) { message(e.message); }
     };
