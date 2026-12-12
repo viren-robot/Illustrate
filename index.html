@@ -558,6 +558,7 @@
     if (s.op !== 1) body = `<g opacity="${s.op}">${body}</g>`;
     if (s.shadow.on) body = `<g filter="url(#sh${s.id})">${body}</g>`;
     if (s.clipGroup) body = `<g clip-path="url(#c${s.clipGroup})">${body}</g>`;
+    if (s.blend && s.blend !== 'normal') body = `<g style="mix-blend-mode:${s.blend}">${body}</g>`;
     return `<g data-id="${s.id}">${body}</g>`;
   }
 
@@ -855,7 +856,48 @@
   // A style holds the text settings for a text object. Text objects linked to a style
   // follow it when the style is edited. Outlines are no longer text, so they stay as they are.
   const styleById = id => styles.find(x => x.id === id);
-  function styleNamed(name) { return styles.find(x => x.name === (name || '').trim()); }
+  function styleNamed(name) { return styles.find(x => !x.kind && x.name === (name || '').trim()); }
+  // ---------- blend modes and graphic styles ----------
+  const BLEND_MODES = ['normal', 'multiply', 'screen', 'overlay', 'darken', 'lighten', 'color-dodge', 'color-burn', 'hard-light', 'soft-light', 'difference', 'exclusion', 'hue', 'saturation', 'color', 'luminosity'];
+  const deepCopy = v => v === undefined ? undefined : JSON.parse(JSON.stringify(v));
+  function setBlendMode() {
+    const sel = selShapes();
+    if (!sel.length) return message('Select objects first');
+    const current = sel[0].blend || 'normal';
+    const mode = prompt('Blend mode:\n' + BLEND_MODES.join(', '), current);
+    if (mode === null) return;
+    const m = mode.trim().toLowerCase();
+    if (!BLEND_MODES.includes(m)) return message('Unknown blend mode: ' + mode);
+    mutate(() => sel.forEach(s => { s.blend = m; }));
+    message(`Blend mode ${m} on ${sel.length} object(s). Shows on screen and in SVG and PSD; not in PDF, EPS or DXF.`);
+  }
+  function saveGraphicStyle() {
+    const src = selShapes().find(s => s.type !== 'text');
+    if (!src) return message('Select an object to save its appearance');
+    const name = prompt('Name for the graphic style:', 'Graphic style ' + (styles.filter(x => x.kind === 'graphic').length + 1));
+    if (!name || !name.trim()) return;
+    const st = { id: rid(), name: name.trim(), kind: 'graphic',
+      fill: src.fill, fill2: src.fill2, grad: src.grad, stops: deepCopy(src.stops), stroke: src.stroke, sw: src.sw, op: src.op,
+      blend: src.blend || 'normal', shadow: deepCopy(src.shadow), inner: deepCopy(src.inner), bevel: deepCopy(src.bevel), extrude: deepCopy(src.extrude), paint: deepCopy(src.paint) };
+    mutate(() => { styles = [...styles, st]; });
+    message(`Saved graphic style “${st.name}”`);
+  }
+  function applyGraphicStyle() {
+    const sel = selShapes().filter(s => s.type !== 'text');
+    if (!sel.length) return message('Select objects first');
+    const list = styles.filter(x => x.kind === 'graphic');
+    if (!list.length) return message('No graphic styles yet. Use Object › Save graphic style first');
+    const name = prompt('Apply which graphic style?\n' + list.map(x => x.name).join('\n'), list[0].name);
+    const st = list.find(x => x.name === name);
+    if (!st) return message('No graphic style with that name');
+    const look = deepCopy({ fill: st.fill, fill2: st.fill2, grad: st.grad, stops: st.stops, stroke: st.stroke, sw: st.sw, op: st.op,
+      blend: st.blend, shadow: st.shadow, inner: st.inner, bevel: st.bevel, extrude: st.extrude, paint: st.paint });
+    mutate(() => sel.forEach(s => {
+      Object.keys(look).forEach(k => { if (look[k] === undefined) delete s[k]; else s[k] = deepCopy(look[k]); });
+    }));
+    message(`Applied graphic style “${st.name}” to ${sel.length} object(s)`);
+  }
+
   function newStyle() {
     const txt = textSel();
     if (!txt.length) return message('Select a text object to base the style on');
@@ -871,8 +913,9 @@
   function applyStyle() {
     const txt = textSel();
     if (!txt.length) return message('Select text objects first');
-    if (!styles.length) return message('No styles yet. Use Type › New style from selection');
-    const name = prompt('Apply which style?\n' + styles.map(x => x.name).join('\n'), styles[0].name);
+    const textStyles = styles.filter(x => !x.kind);
+    if (!textStyles.length) return message('No styles yet. Use Type › New style from selection');
+    const name = prompt('Apply which style?\n' + textStyles.map(x => x.name).join('\n'), textStyles[0].name);
     const st = styleNamed(name);
     if (!st) return message('No style with that name');
     mutate(() => txt.forEach(s => { Object.assign(s, { fs: st.fs, ls: st.ls, weight: st.weight, fill: st.fill }); s.styleId = st.id; }));
@@ -2429,6 +2472,9 @@
       ['Add fill layer', () => addPaintLayer('fill')],
       ['Add stroke layer…', () => addPaintLayer('stroke')],
       ['Clear extra layers', clearPaintLayers],
+      ['Blend mode…', setBlendMode],
+      ['Save graphic style…', saveGraphicStyle],
+      ['Apply graphic style…', applyGraphicStyle],
       ['Save fill as swatch…', saveSwatch],
       ['Apply swatch…', applySwatch],
       ['Edit swatch colour…', editSwatch],
