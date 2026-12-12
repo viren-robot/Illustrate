@@ -326,7 +326,7 @@
     <span id="gp-font" class="hint"></span><span class="spacer"></span>
     <button id="gp-close">Close</button></div>
   <div id="gp-grid"></div>
-  <div class="hint">Click a glyph to add it to the selected text. Alternates from the font's OpenType features are not listed yet.</div>
+  <div class="hint">Click a glyph to add it to the selected text. Alternates come from the font's stylistic features and turn on for the whole text.</div>
 </div>
 <div id="d3" hidden>
   <div class="d3-bar"><strong>3D lathe and surface mapping</strong>
@@ -1268,9 +1268,48 @@
     }
     return out.sort((a, b) => a.cp - b.cp);
   }
+  // Stylistic features that can swap a character for an alternate glyph
+  const ALT_FEATURES = ['salt', 'swsh', 'titl', 'case', 'zero',
+    ...Array.from({ length: 20 }, (_, i) => `ss${String(i + 1).padStart(2, '0')}`),
+    ...Array.from({ length: 20 }, (_, i) => `cv${String(i + 1).padStart(2, '0')}`)];
+  // Asks HarfBuzz which features change the glyph for one character; one entry per distinct alternate
+  function alternateFeatures(ch) {
+    if (!HB || !HBFONT) return [];
+    const txt = shapes.find(x => x.id === gpTargetId) || {};
+    const useVar = gpFont !== FONT && VAR;
+    const hbf = useVar ? VAR.hb : HBFONT;
+    if (useVar) hbf.setVariations(Object.entries(txt.axes || {}).map(([t, v]) => new HB.Variation(t, v)));
+    const gidOf = feats => {
+      const buf = new HB.Buffer();
+      buf.addText(ch); buf.guessSegmentProperties();
+      HB.shape(hbf, buf, feats);
+      const gid = buf.getGlyphInfos()[0] ? buf.getGlyphInfos()[0].codepoint : -1;
+      if (buf.destroy) buf.destroy();
+      return gid;
+    };
+    const base = gidOf([]);
+    const out = [];
+    ALT_FEATURES.forEach(tag => {
+      const gid = gidOf([new HB.Feature(tag, 1)]);
+      if (gid >= 0 && gid !== base && !out.some(o => o.gid === gid)) out.push({ tag, gid });
+    });
+    return out;
+  }
+  function glyphPreview(gid) {
+    const g = gpFont.glyphs.get(gid);
+    if (!g) return '';
+    const d = g.getPath(0, 40, 40).toPathData(2);
+    return `<svg viewBox="0 0 50 50" width="40" height="40" fill="currentColor"><path d="${d}"/></svg>`;
+  }
   function renderGlyphs() {
     if (!gpFont) return;
     const q = $('gp-filter').value.trim();
+    const single = [...q].length === 1;
+    const alts = single && gpTargetId ? alternateFeatures(q) : [];
+    const altHtml = alts.length
+      ? `<div class="hint" style="flex-basis:100%;width:100%;grid-column:1/-1">Alternates for "${esc(q)}": click one to turn its feature on for the whole text</div>` +
+        alts.map(a => `<button data-otf="${a.tag}" title="${a.tag}">${glyphPreview(a.gid)}<span class="hint">${a.tag}</span></button>`).join('')
+      : '';
     let list = glyphEntries();
     if (q) {
       const hex = q.replace(/^u\+/i, '');
@@ -1279,10 +1318,17 @@
       else list = [];
     }
     list = list.slice(0, 600);
-    $('gp-grid').innerHTML = list.map(e => {
+    const gridHtml = list.map(e => {
       const ch = String.fromCodePoint(e.cp);
       return `<button data-cp="${e.cp}" title="U+${e.cp.toString(16).toUpperCase().padStart(4, '0')}" style="font-family:${gpFont === FONT ? 'DejaVu Sans' : "'Illustrate Inter'"}">${esc(ch)}</button>`;
-    }).join('') || '<div class="hint">No glyph matches that filter</div>';
+    }).join('');
+    $('gp-grid').innerHTML = altHtml + (gridHtml || (altHtml ? '' : '<div class="hint">No glyph matches that filter</div>'));
+  }
+  function gpApplyAlt(tag) {
+    if (!shapes.find(x => x.id === gpTargetId)) return message('The text object is gone. Select a text object and open the glyph panel again');
+    mutate(() => { const s = shapes.find(x => x.id === gpTargetId); if (s) s.otf = { ...(s.otf || {}), [tag]: true }; });
+    message(`Turned on ${tag} for the text`);
+    renderGlyphs();
   }
   function gpInsert(cp) {
     const s0 = shapes.find(x => x.id === gpTargetId);
@@ -1293,7 +1339,12 @@
   }
   function setupGlyphPanel() {
     $('gp-filter').addEventListener('input', renderGlyphs);
-    $('gp-grid').addEventListener('click', e => { const b = e.target.closest('button[data-cp]'); if (b) gpInsert(parseInt(b.dataset.cp, 10)); });
+    $('gp-grid').addEventListener('click', e => {
+      const a = e.target.closest('button[data-otf]');
+      if (a) return gpApplyAlt(a.dataset.otf);
+      const b = e.target.closest('button[data-cp]');
+      if (b) gpInsert(parseInt(b.dataset.cp, 10));
+    });
     $('gp-close').onclick = () => { $('gp').hidden = true; };
   }
 
