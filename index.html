@@ -1788,9 +1788,10 @@
     const pad = bleed > 0 ? bleed + 20 : 0;
     const vis = visibleShapes();
     const esc = t => String(t).replace(/[\\()]/g, '\\$&');
-    const white = plate ? '1 g' : '1 1 1 rg';
-    const black = plate ? '0 G' : '0 0 0 RG';
-    const blackFill = plate ? '0 g' : '0 0 0 rg';
+    const isCmyk = plate === 'CMYK';
+    const white = isCmyk ? '0 0 0 0 k' : plate ? '1 g' : '1 1 1 rg';
+    const black = isCmyk ? '0 0 0 1 K' : plate ? '0 G' : '0 0 0 RG';
+    const blackFill = isCmyk ? '0 0 0 1 k' : plate ? '0 g' : '0 0 0 rg';
     return artboards.map(b => {
       const ox = pad, oy = pad;
       const T = (x, y) => [ox + (x - b.x), oy + (b.y + b.h - y)];
@@ -3232,6 +3233,8 @@
       ['Play action…', playAction],
       ['Export PDF (all artboards)…', exportPDF],
       ['Export separations PDF (C, M, Y, K)…', exportSeparations],
+      ['Load CMYK profile (ICC)…', loadCmykProfile],
+      ['Export CMYK PDF…', exportCmykPdf],
       ['Export EPS', exportEPS],
       ['Export DXF', exportDXF],
       ['Export TIFF', exportTIFF],
@@ -3546,18 +3549,84 @@
   }
   const strokeOn = s => !(s.widths && s.widths.length) && validHex(s.stroke) && s.sw > 0;
   const paintHex = s => (s.widths && s.widths.length) ? widthColor(s) : s.fill;
-  // Ink coverage of one plate as a grey level: 1 = paper, 0 = full ink.
-  // Same split as the on-screen separation preview.
-  function plateGrey(hex, plate) {
+  // ---------- colour management: LittleCMS (MIT) through lcms-wasm ----------
+  // The CMYK profile is chosen by the user (print shops supply their own). It is kept in
+  // memory only, so it has to be loaded again after the page is reloaded.
+  let cmsLib = null, cmsLoading = null, cmykXform = null, cmykName = null;
+  async function cmsReady() {
+    if (cmsLib) return true;
+    if (!cmsLoading) cmsLoading = (async () => {
+      try {
+        const mod = await import('./vendor/lcms/lcms.js');
+        cmsLib = { lib: await mod.instantiate(), ...mod };
+      } catch (e) { console.warn('LittleCMS did not load', e); }
+    })();
+    await cmsLoading;
+    return !!cmsLib;
+  }
+  function setCmykProfile(bytes, name) {
+    const L = cmsLib.lib;
+    const prof = L.cmsOpenProfileFromMem(bytes, bytes.byteLength);
+    if (!prof) throw new Error('That file is not an ICC profile');
+    if (L.cmsGetColorSpaceASCII(prof) !== 'CMYK') { L.cmsCloseProfile(prof); throw new Error('That profile is not CMYK'); }
+    const srgb = L.cmsCreate_sRGBProfile();
+    if (cmykXform) L.cmsDeleteTransform(cmykXform);
+    cmykXform = L.cmsCreateTransform(srgb, cmsLib.TYPE_RGB_8, prof, cmsLib.TYPE_CMYK_8, cmsLib.INTENT_RELATIVE_COLORIMETRIC, cmsLib.cmsFLAGS_BLACKPOINTCOMPENSATION);
+    cmykName = name;
+  }
+  // sRGB colour to CMYK fractions (0..1). Uses the profile when one is loaded,
+  // otherwise a simple formula that is only an approximation.
+  function cmykOf(hex) {
     const [r, g, b] = rgbOf(hex);
-    const v = plate === 'C' ? r : plate === 'M' ? g : plate === 'Y' ? b : 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    if (cmykXform) {
+      const out = cmsLib.lib.cmsDoTransform(cmykXform, new Uint8Array([Math.round(r * 255), Math.round(g * 255), Math.round(b * 255)]), 1);
+      return Array.from(out).map(v => v / 255);
+    }
+    const k = 1 - Math.max(r, g, b), d = 1 - k || 1;
+    return [(1 - r - k) / d, (1 - g - k) / d, (1 - b - k) / d, k];
+  }
+  // Ink coverage of one plate as a grey level: 1 = paper, 0 = full ink.
+  function plateGrey(hex, plate) {
+    let v;
+    if (cmykXform) {
+      const c = cmykOf(hex);
+      v = 1 - (plate === 'C' ? c[0] : plate === 'M' ? c[1] : plate === 'Y' ? c[2] : c[3]);
+    } else {
+      const [r, g, b] = rgbOf(hex);
+      v = plate === 'C' ? r : plate === 'M' ? g : plate === 'Y' ? b : 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    }
     return fmtN(Math.min(1, Math.max(0, v)));
+  }
+  function loadCmykProfile() {
+    const input = document.createElement('input');
+    input.type = 'file'; input.accept = '.icc,.icm';
+    input.onchange = async () => {
+      const file = input.files[0];
+      if (!file) return;
+      if (!await cmsReady()) return message('The colour engine did not load. Run the editor through run.bat');
+      try {
+        setCmykProfile(new Uint8Array(await file.arrayBuffer()), file.name);
+        message(`CMYK profile “${file.name}” loaded. Colours now convert with it, and CMYK export and separations use it.`);
+      } catch (e) { message(e.message); }
+    };
+    input.click();
+  }
+  async function exportCmykPdf() {
+    if (!await cmsReady()) return message('The colour engine did not load. Run the editor through run.bat');
+    const bleed = parseFloat(prompt('Bleed in document units (0 = none; 9 is about 3 mm):', '9'));
+    if (!isFinite(bleed) || bleed < 0) return;
+    download('illustrate-cmyk.pdf', new Blob([makePDF(pdfPages(bleed, 'Illustrate CMYK', 'CMYK'))], { type: 'application/pdf' }));
+    message(cmykXform ? `CMYK PDF converted with “${cmykName}”. The profile is not embedded in the file.` : 'CMYK PDF made without a profile: colours are approximate. Load a CMYK profile first for accurate values.');
   }
   function pdfShapeOps(s, T, plate) {
     const parts = docParts(s);
     if (!parts.length) return '';
     let ops;
-    if (plate && typeof plate === 'object') {
+    if (plate === 'CMYK') {
+      const c = cmykOf(paintHex(s)).map(fmtN);
+      ops = `${c.join(' ')} k\n`;
+      if (strokeOn(s)) { const sc = cmykOf(s.stroke).map(fmtN); ops += `${sc.join(' ')} K\n${fmtN(s.sw)} w\n`; }
+    } else if (plate && typeof plate === 'object') {
       // spot plate: objects with this swatch print full ink, everything else is left off
       if (s.swatchId !== plate.id) return '';
       ops = '0 g\n';
