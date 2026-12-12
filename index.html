@@ -628,18 +628,27 @@
     message(on ? 'Overprint on: overlapping colours mix in the preview. Not applied in PDF or EPS output.' : 'Overprint off');
   }
 
+  function toggleSoftProof() {
+    if (!viewPrefs.softProof && !proofXform) return message('Load a CMYK profile first (File › Load CMYK profile)');
+    viewPrefs.softProof = !viewPrefs.softProof; saveViewPrefs(); render();
+    message(viewPrefs.softProof ? `Soft proof on: colours show as they would print with “${cmykName}”` : 'Soft proof off');
+  }
+
   function render() {
     sanitizeClips();
     // paths have no stored box: keep x/y/w/h in step with their anchors so the panel shows real values
     shapes.forEach(s => { if (s.type === 'path') { const b = bbox(s); Object.assign(s, { x: b.x, y: b.y, w: b.w, h: b.h }); } });
-    const masks = shapes.filter(s => s.isMask);
-    defs.innerHTML = shapes.map(filtersFor).join('') + masks.map(clipPathFor).join('') + shapes.map(meshPattern).join('') + shapes.map(omaskDef).join('') + patterns.map(patternDef).join('') + plateDefs();
+    // With a soft proof on, every colour is drawn as it would print
+    const view = softProofOn() ? shapes.map(s => proofValue(s, '')) : shapes;
+    const paper = softProofOn() ? proofHex('#ffffff') : '#ffffff';
+    const masks = view.filter(s => s.isMask);
+    defs.innerHTML = view.map(filtersFor).join('') + masks.map(clipPathFor).join('') + view.map(meshPattern).join('') + view.map(omaskDef).join('') + patterns.map(patternDef).join('') + plateDefs();
     boardsG.innerHTML = artboards.map(b =>
-      `<rect x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}" fill="#ffffff" data-artboard="${b.id}"/>` +
+      `<rect x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}" fill="${paper}" data-artboard="${b.id}"/>` +
       `<text x="${b.x}" y="${b.y - 10}" font-size="14" font-family="Inter, Arial, sans-serif" fill="#9aa0ad" data-artboard="${b.id}" style="cursor:pointer">${esc(b.name)}</text>`
     ).join('');
     const processPlate = viewPrefs.plate && viewPrefs.plate !== 'all';
-    content.innerHTML = contentMarkup(shapes.filter(s => !s.isMask && !s.lpHidden && layerOf(s).visible && (!isolateSet || isolateSet.has(s.id)) && !(processPlate && isSpotShape(s))));
+    content.innerHTML = contentMarkup(view.filter(s => !s.isMask && !s.lpHidden && layerOf(s).visible && (!isolateSet || isolateSet.has(s.id)) && !(processPlate && isSpotShape(s))));
     if (viewPrefs.plate && viewPrefs.plate !== 'all') content.setAttribute('filter', `url(#plate-${viewPrefs.plate})`);
     else content.removeAttribute('filter');
     setViewBox();
@@ -3344,6 +3353,7 @@
     View: [
       ['Rulers (Ctrl+Alt+R)', toggleRulers],
       ['Pixel grid', togglePixelGrid],
+      ['Soft proof (CMYK profile) on/off', toggleSoftProof],
       ['Separations: all colours', () => setPlate('all')],
       ['Separations: cyan plate', () => setPlate('C')],
       ['Separations: magenta plate', () => setPlate('M')],
@@ -3553,6 +3563,7 @@
   // The CMYK profile is chosen by the user (print shops supply their own). It is kept in
   // memory only, so it has to be loaded again after the page is reloaded.
   let cmsLib = null, cmsLoading = null, cmykXform = null, cmykName = null;
+  let cmykProf = null, cmykBytes = null, proofXform = null, proofCache = new Map();
   async function cmsReady() {
     if (cmsLib) return true;
     if (!cmsLoading) cmsLoading = (async () => {
@@ -3571,9 +3582,32 @@
     if (L.cmsGetColorSpaceASCII(prof) !== 'CMYK') { L.cmsCloseProfile(prof); throw new Error('That profile is not CMYK'); }
     const srgb = L.cmsCreate_sRGBProfile();
     if (cmykXform) L.cmsDeleteTransform(cmykXform);
+    if (proofXform) L.cmsDeleteTransform(proofXform);
+    if (cmykProf) L.cmsCloseProfile(cmykProf);
     cmykXform = L.cmsCreateTransform(srgb, cmsLib.TYPE_RGB_8, prof, cmsLib.TYPE_CMYK_8, cmsLib.INTENT_RELATIVE_COLORIMETRIC, cmsLib.cmsFLAGS_BLACKPOINTCOMPENSATION);
-    cmykName = name;
+    proofXform = L.cmsCreateTransform(prof, cmsLib.TYPE_CMYK_8, srgb, cmsLib.TYPE_RGB_8, cmsLib.INTENT_RELATIVE_COLORIMETRIC, cmsLib.cmsFLAGS_BLACKPOINTCOMPENSATION);
+    cmykProf = prof; cmykBytes = bytes; cmykName = name;
+    proofCache = new Map();
   }
+  // Soft proof: what a colour looks like once printed with the loaded CMYK profile
+  function proofHex(hex) {
+    if (!proofXform || !/^#[0-9a-f]{6}$/i.test(hex || '')) return hex;
+    if (proofCache.has(hex)) return proofCache.get(hex);
+    const c = cmykOf(hex).map(v => Math.round(v * 255));
+    const out = Array.from(cmsLib.lib.cmsDoTransform(proofXform, new Uint8Array(c), 1));
+    const res = '#' + out.map(v => v.toString(16).padStart(2, '0')).join('');
+    proofCache.set(hex, res);
+    return res;
+  }
+  // Colour fields of a shape (and anything nested in it) replaced by their soft-proof colours
+  const PROOF_KEYS = new Set(['fill', 'fill2', 'stroke', 'c', 'color']);
+  function proofValue(v, key) {
+    if (typeof v === 'string') return PROOF_KEYS.has(key) ? proofHex(v) : v;
+    if (Array.isArray(v)) return v.map(x => proofValue(x, key));
+    if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, proofValue(x, k)]));
+    return v;
+  }
+  const softProofOn = () => !!(viewPrefs.softProof && proofXform);
   // sRGB colour to CMYK fractions (0..1). Uses the profile when one is loaded,
   // otherwise a simple formula that is only an approximation.
   function cmykOf(hex) {
@@ -3615,8 +3649,9 @@
     if (!await cmsReady()) return message('The colour engine did not load. Run the editor through run.bat');
     const bleed = parseFloat(prompt('Bleed in document units (0 = none; 9 is about 3 mm):', '9'));
     if (!isFinite(bleed) || bleed < 0) return;
-    download('illustrate-cmyk.pdf', new Blob([makePDF(pdfPages(bleed, 'Illustrate CMYK', 'CMYK'))], { type: 'application/pdf' }));
-    message(cmykXform ? `CMYK PDF converted with “${cmykName}”. The profile is not embedded in the file.` : 'CMYK PDF made without a profile: colours are approximate. Load a CMYK profile first for accurate values.');
+    const opts = cmykBytes ? { profile: cmykBytes, name: cmykName } : {};
+    download('illustrate-cmyk.pdf', new Blob([makePDF(pdfPages(bleed, 'Illustrate CMYK', 'CMYK'), opts)], { type: 'application/pdf' }));
+    message(cmykXform ? `CMYK PDF converted with “${cmykName}” and the profile embedded as its output intent.` : 'CMYK PDF made without a profile: colours are approximate. Load a CMYK profile first for accurate values.');
   }
   function pdfShapeOps(s, T, plate) {
     const parts = docParts(s);
@@ -3653,25 +3688,45 @@
     return ops;
   }
   // Minimal PDF 1.4 writer: one page per artboard
-  function makePDF(pages) {
+  // opts.profile (bytes) and opts.name embed a CMYK ICC profile as the output intent
+  function makePDF(pages, opts = {}) {
+    const enc = new TextEncoder();
     const objs = [];
-    objs[1] = '<< /Type /Catalog /Pages 2 0 R >>';
     objs[2] = `<< /Type /Pages /Kids [${pages.map((p, i) => (3 + 2 * i) + ' 0 R').join(' ')}] /Count ${pages.length} >>`;
     pages.forEach((p, i) => {
       objs[3 + 2 * i] = `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${fmtN(p.w)} ${fmtN(p.h)}] /TrimBox [${p.trim.map(fmtN).join(' ')}] /Contents ${4 + 2 * i} 0 R /Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >> >>`;
-      objs[4 + 2 * i] = `<< /Length ${p.content.length} >>\nstream\n${p.content}\nendstream`;
+      const bytes = enc.encode(p.content);
+      objs[4 + 2 * i] = { dict: `<< /Length ${bytes.length} >>`, bin: bytes };
     });
     const N = objs.length - 1;
-    let out = '%PDF-1.4\n%ILLUSTRATE\n';
-    const offs = [];
-    for (let i = 1; i <= N; i++) {
-      offs[i] = out.length;
-      out += `${i} 0 obj\n${objs[i]}\nendobj\n`;
+    let iccRef = null;
+    if (opts.profile) {
+      iccRef = N + 1;
+      objs[iccRef] = { dict: `<< /N 4 /Length ${opts.profile.length} >>`, bin: opts.profile };
     }
-    const xref = out.length;
-    out += `xref\n0 ${N + 1}\n0000000000 65535 f \n`;
-    for (let i = 1; i <= N; i++) out += String(offs[i]).padStart(10, '0') + ' 00000 n \n';
-    out += `trailer\n<< /Size ${N + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+    const name = (opts.name || 'CMYK').replace(/[^A-Za-z0-9._ -]/g, '').slice(0, 60) || 'CMYK';
+    const intent = iccRef ? ` /OutputIntents [<< /Type /OutputIntent /S /GTS_PDFX /OutputConditionIdentifier (${name}) /Info (${name}) /DestOutputProfile ${iccRef} 0 R >>]` : '';
+    objs[1] = `<< /Type /Catalog /Pages 2 0 R${intent} >>`;
+    const total = objs.length - 1;
+    const chunks = [];
+    let len = 0;
+    const push = u => { chunks.push(u); len += u.length; };
+    const text = t => push(enc.encode(t));
+    text('%PDF-1.4\n%ILLUSTRATE\n');
+    const offs = [];
+    for (let i = 1; i <= total; i++) {
+      offs[i] = len;
+      const o = objs[i];
+      if (typeof o === 'string') text(`${i} 0 obj\n${o}\nendobj\n`);
+      else { text(`${i} 0 obj\n${o.dict}\nstream\n`); push(o.bin); text('\nendstream\nendobj\n'); }
+    }
+    const xref = len;
+    let x = `xref\n0 ${total + 1}\n0000000000 65535 f \n`;
+    for (let i = 1; i <= total; i++) x += String(offs[i]).padStart(10, '0') + ' 00000 n \n';
+    text(x + `trailer\n<< /Size ${total + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`);
+    const out = new Uint8Array(len);
+    let at = 0;
+    chunks.forEach(c => { out.set(c, at); at += c.length; });
     return out;
   }
   function exportEPS() {
