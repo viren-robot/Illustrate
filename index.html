@@ -585,6 +585,7 @@
     if (s.clipGroup) body = `<g clip-path="url(#c${s.clipGroup})">${body}</g>`;
     if (s.omask) body = `<g mask="url(#om${s.id})">${body}</g>`;
     if (s.blend && s.blend !== 'normal') body = `<g style="mix-blend-mode:${s.blend}">${body}</g>`;
+    else if (s.overprint) body = `<g style="mix-blend-mode:multiply">${body}</g>`;
     return `<g data-id="${s.id}">${body}</g>`;
   }
 
@@ -603,17 +604,43 @@
   const isSelectable = s => layerOf(s).visible && !layerOf(s).locked && !s.isMask && !s.lpHidden && (!isolateSet || isolateSet.has(s.id));
 
   // ---------- rendering ----------
+  // Separation previews split the artwork's RGB into ink plates. Approximate:
+  // no ICC profile is used, so this shows how the ink would look, not a press proof.
+  const PLATE_MATRIX = {
+    C: '1 0 0 0 0  1 0 0 0 0  1 0 0 0 0  0 0 0 1 0',
+    M: '0 1 0 0 0  0 1 0 0 0  0 1 0 0 0  0 0 0 1 0',
+    Y: '0 0 1 0 0  0 0 1 0 0  0 0 1 0 0  0 0 0 1 0',
+    K: '0.2126 0.7152 0.0722 0 0  0.2126 0.7152 0.0722 0 0  0.2126 0.7152 0.0722 0 0  0 0 0 1 0'
+  };
+  function plateDefs() {
+    return Object.entries(PLATE_MATRIX).map(([k, v]) =>
+      `<filter id="plate-${k}" color-interpolation-filters="sRGB"><feColorMatrix type="matrix" values="${v}"/></filter>`).join('');
+  }
+  function setPlate(p) {
+    viewPrefs.plate = p; saveViewPrefs(); render();
+    message(p === 'all' ? 'Showing all colours' : `Showing the ${p} plate only (approximate: split from RGB, not an ICC profile)`);
+  }
+  function toggleOverprint() {
+    const sel = selShapes();
+    if (!sel.length) return message('Select objects first');
+    const on = !sel.every(s => s.overprint);
+    mutate(() => sel.forEach(s => { if (on) s.overprint = true; else delete s.overprint; }));
+    message(on ? 'Overprint on: overlapping colours mix in the preview. Not applied in PDF or EPS output.' : 'Overprint off');
+  }
+
   function render() {
     sanitizeClips();
     // paths have no stored box: keep x/y/w/h in step with their anchors so the panel shows real values
     shapes.forEach(s => { if (s.type === 'path') { const b = bbox(s); Object.assign(s, { x: b.x, y: b.y, w: b.w, h: b.h }); } });
     const masks = shapes.filter(s => s.isMask);
-    defs.innerHTML = shapes.map(filtersFor).join('') + masks.map(clipPathFor).join('') + shapes.map(meshPattern).join('') + shapes.map(omaskDef).join('') + patterns.map(patternDef).join('');
+    defs.innerHTML = shapes.map(filtersFor).join('') + masks.map(clipPathFor).join('') + shapes.map(meshPattern).join('') + shapes.map(omaskDef).join('') + patterns.map(patternDef).join('') + plateDefs();
     boardsG.innerHTML = artboards.map(b =>
       `<rect x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}" fill="#ffffff" data-artboard="${b.id}"/>` +
       `<text x="${b.x}" y="${b.y - 10}" font-size="14" font-family="Inter, Arial, sans-serif" fill="#9aa0ad" data-artboard="${b.id}" style="cursor:pointer">${esc(b.name)}</text>`
     ).join('');
     content.innerHTML = contentMarkup(shapes.filter(s => !s.isMask && !s.lpHidden && layerOf(s).visible && (!isolateSet || isolateSet.has(s.id))));
+    if (viewPrefs.plate && viewPrefs.plate !== 'all') content.setAttribute('filter', `url(#plate-${viewPrefs.plate})`);
+    else content.removeAttribute('filter');
     setViewBox();
   }
 
@@ -3202,6 +3229,7 @@
       ['Add stroke layer…', () => addPaintLayer('stroke')],
       ['Clear extra layers', clearPaintLayers],
       ['Blend mode…', setBlendMode],
+      ['Overprint fill on/off', toggleOverprint],
       ['Save graphic style…', saveGraphicStyle],
       ['Apply graphic style…', applyGraphicStyle],
       ['Isolate selection', isolateSelection],
@@ -3284,6 +3312,11 @@
     View: [
       ['Rulers (Ctrl+Alt+R)', toggleRulers],
       ['Pixel grid', togglePixelGrid],
+      ['Separations: all colours', () => setPlate('all')],
+      ['Separations: cyan plate', () => setPlate('C')],
+      ['Separations: magenta plate', () => setPlate('M')],
+      ['Separations: yellow plate', () => setPlate('Y')],
+      ['Separations: black plate', () => setPlate('K')],
       ['Snap to pixel', togglePixelSnap],
       ['Perspective grid: 1-point', () => setPerspective('1')],
       ['Perspective grid: 2-point', () => setPerspective('2')],
