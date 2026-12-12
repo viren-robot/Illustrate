@@ -329,7 +329,7 @@
   const $ = id => document.getElementById(id);
 
   // ---------- document state ----------
-  let shapes = [], layers = [], artboards = [], docGuides = [], styles = [];
+  let shapes = [], layers = [], artboards = [], docGuides = [], styles = [], swatches = [], symbols = [], patterns = [];
   let activeLayer = null, activeBoard = null;
   let selId = null, selIds = [];
   let tool = 'select', zoom = 1;
@@ -343,14 +343,14 @@
   const rid = () => 'k' + Math.random().toString(36).slice(2, 9);
   const esc = t => String(t).replace(/[&<>"']/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[c]));
   const find = id => shapes.find(s => s.id === id);
-  const snap = () => JSON.stringify({ shapes, layers, artboards, docGuides, styles });
+  const snap = () => JSON.stringify({ shapes, layers, artboards, docGuides, styles, swatches, symbols, patterns });
   const clone = o => JSON.parse(JSON.stringify(o));
   const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
 
   function defaultDoc() {
     layers = [{ id: 'L1', name: 'Layer 1', visible: true, locked: false }];
     artboards = [{ id: 'A1', name: 'Artboard 1', x: 0, y: 0, w: 1000, h: 700 }];
-    docGuides = []; styles = [];
+    docGuides = []; styles = []; swatches = []; symbols = []; patterns = [];
     activeLayer = 'L1'; activeBoard = 'A1';
     shapes = [];
   }
@@ -496,7 +496,7 @@
   }
 
   function shapeMarkup(s) {
-    const fv = s.mesh && s.mesh.length ? `url(#mf${s.id})` : s.grad ? `url(#g${s.id})` : s.fill;
+    const fv = s.patternId ? `url(#pt${s.patternId})` : s.mesh && s.mesh.length ? `url(#mf${s.id})` : s.grad ? `url(#g${s.id})` : s.fill;
     const stroke = s.stroke, sw = s.sw || 0;
     let face;
     if (s.type === 'path' && s.widths && s.widths.length) {
@@ -510,6 +510,7 @@
     } else {
       face = geom(s, fv, stroke, sw);
     }
+    if (s.paint && s.paint.length && s.type !== 'text') face += s.paint.map(p => paintLayer(s, p)).join('');
     if (s.inner.on) face = `<g filter="url(#in${s.id})">${face}</g>`;
     if (s.bevel.on) face = `<g filter="url(#bv${s.id})">${face}</g>`;
 
@@ -551,7 +552,7 @@
     // paths have no stored box: keep x/y/w/h in step with their anchors so the panel shows real values
     shapes.forEach(s => { if (s.type === 'path') { const b = bbox(s); Object.assign(s, { x: b.x, y: b.y, w: b.w, h: b.h }); } });
     const masks = shapes.filter(s => s.isMask);
-    defs.innerHTML = shapes.map(filtersFor).join('') + masks.map(clipPathFor).join('') + shapes.map(meshPattern).join('');
+    defs.innerHTML = shapes.map(filtersFor).join('') + masks.map(clipPathFor).join('') + shapes.map(meshPattern).join('') + patterns.map(patternDef).join('');
     boardsG.innerHTML = artboards.map(b =>
       `<rect x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}" fill="#ffffff" data-artboard="${b.id}"/>` +
       `<text x="${b.x}" y="${b.y - 10}" font-size="14" font-family="Inter, Arial, sans-serif" fill="#9aa0ad" data-artboard="${b.id}" style="cursor:pointer">${esc(b.name)}</text>`
@@ -584,6 +585,7 @@
     const z = zoom;
     let h = '';
     h += guideMarkup();
+    h += perspectiveMarkup();
     selIds.map(find).filter(Boolean).forEach(o => {
       const b = bbox(o);
       h += `<rect x="${b.x - 3 / z}" y="${b.y - 3 / z}" width="${b.w + 6 / z}" height="${b.h + 6 / z}" fill="none" stroke="#00abfe" stroke-width="${1 / z}" stroke-dasharray="${4 / z} ${3 / z}" pointer-events="none"/>`;
@@ -747,7 +749,7 @@
   }
 
   function save() {
-    try { localStorage.setItem('illustrate-doc-v2', JSON.stringify({ shapes, layers, artboards, docGuides, styles })); } catch (e) {}
+    try { localStorage.setItem('illustrate-doc-v2', JSON.stringify({ shapes, layers, artboards, docGuides, styles, swatches, symbols, patterns })); } catch (e) {}
   }
 
   function refresh() {
@@ -772,7 +774,7 @@
 
   function restore(str) {
     const d = JSON.parse(str);
-    shapes = d.shapes; layers = d.layers; artboards = d.artboards; docGuides = d.docGuides || []; styles = d.styles || [];
+    shapes = d.shapes; layers = d.layers; artboards = d.artboards; docGuides = d.docGuides || []; styles = d.styles || []; swatches = d.swatches || []; symbols = d.symbols || []; patterns = d.patterns || [];
     refresh();
   }
   function undo() { if (!undoStack.length) return; redoStack.push(snap()); restore(undoStack.pop()); }
@@ -1026,6 +1028,331 @@
     refresh();
   }
 
+  // ---------- appearance: extra stacked fills and strokes ----------
+  // s.paint is a list of layers drawn above the object's own fill and stroke, in order.
+  function paintLayer(s, p) {
+    const op = p.op == null ? 1 : p.op;
+    if (p.kind === 'fill') return `<g opacity="${op}">${geom(s, p.c, 'none', 0)}</g>`;
+    const dash = p.dash ? ` stroke-dasharray="${p.dash}"` : '';
+    return `<g opacity="${op}">${geom(s, 'none', p.c, p.w).replace('stroke-linecap', dash.trim() + ' stroke-linecap')}</g>`;
+  }
+  function addPaintLayer(kind) {
+    const sel = selShapes().filter(s => s.type !== 'text');
+    if (!sel.length) return message('Select objects first (text is not supported here)');
+    const c = currentFill();
+    let w = 0, dash = '';
+    if (kind === 'stroke') {
+      w = parseFloat(prompt('Stroke width:', '4'));
+      if (!(w > 0)) return;
+      dash = (prompt('Dash pattern (for example 8 4), leave empty for solid:', '') || '').trim();
+    }
+    mutate(() => sel.forEach(s => { s.paint = [...(s.paint || []), { kind, c, w, dash, op: 1 }]; }));
+    message(`Added ${kind} layer. Stacked layers draw above the object's own fill and stroke.`);
+  }
+  function clearPaintLayers() {
+    const sel = selShapes().filter(s => s.paint && s.paint.length);
+    if (!sel.length) return message('Nothing to clear');
+    mutate(() => sel.forEach(s => { delete s.paint; }));
+  }
+
+  // ---------- global swatches ----------
+  // A swatch is a named colour. Shapes linked to it update when the swatch is edited.
+  const swatchNamed = name => swatches.find(x => x.name === (name || '').trim());
+  function saveSwatch() {
+    const sel = selShapes();
+    if (!sel.length) return message('Select an object whose fill becomes the swatch');
+    const name = prompt('Swatch name:', 'Swatch ' + (swatches.length + 1));
+    if (!name || !name.trim()) return;
+    const sw = { id: rid(), name: name.trim(), c: sel[0].fill };
+    mutate(() => { swatches = [...swatches, sw]; sel.forEach(s => { s.swatchId = sw.id; }); });
+    message(`Saved swatch “${sw.name}”`);
+  }
+  function applySwatch() {
+    const sel = selShapes();
+    if (!sel.length) return message('Select objects first');
+    if (!swatches.length) return message('No swatches yet. Select an object and use Save fill as swatch');
+    const name = prompt('Apply which swatch?\n' + swatches.map(x => x.name).join('\n'), swatches[0].name);
+    const sw = swatchNamed(name);
+    if (!sw) return message('No swatch with that name');
+    mutate(() => sel.forEach(s => { s.fill = sw.c; s.swatchId = sw.id; }));
+    message(`Applied “${sw.name}”`);
+  }
+  function editSwatch() {
+    if (!swatches.length) return message('No swatches yet');
+    const name = prompt('Edit which swatch?\n' + swatches.map(x => x.name).join('\n'), swatches[0].name);
+    const sw = swatchNamed(name);
+    if (!sw) return message('No swatch with that name');
+    const c = currentFill();
+    mutate(() => { sw.c = c; shapes.forEach(s => { if (s.swatchId === sw.id) s.fill = c; }); });
+    message(`Updated “${sw.name}” everywhere it is used (colour taken from the fill control)`);
+  }
+
+  // ---------- symbols ----------
+  // A symbol is one object stored at the origin. Instances are copies that follow the
+  // master when it is updated from a selected object.
+  const symbolNamed = name => symbols.find(x => x.name === (name || '').trim());
+  function makeSymbol() {
+    const sel = selShapes().filter(s => s.type !== 'text');
+    if (sel.length !== 1) return message('Select exactly one object to make a symbol from');
+    const s = sel[0], b = bbox(s);
+    const name = prompt('Symbol name:', 'Symbol ' + (symbols.length + 1));
+    if (!name || !name.trim()) return;
+    const master = clone(s); moveTo(master, s, -b.x, -b.y);
+    delete master.id; delete master.layer; delete master.symbolId; delete master.swatchId;
+    const sym = { id: rid(), name: name.trim(), shape: master };
+    mutate(() => { symbols = [...symbols, sym]; s.symbolId = sym.id; });
+    message(`Made symbol “${sym.name}”. Use Place symbol to add copies.`);
+  }
+  function placeSymbol() {
+    if (!symbols.length) return message('No symbols yet. Select one object and use Make symbol');
+    const name = prompt('Place which symbol?\n' + symbols.map(x => x.name).join('\n'), symbols[0].name);
+    const sym = symbolNamed(name);
+    if (!sym) return message('No symbol with that name');
+    const ab = activeBox(), mb = bbox(sym.shape);
+    const inst = clone(sym.shape);
+    moveTo(inst, sym.shape, ab.x + ab.w / 2 - mb.w / 2, ab.y + ab.h / 2 - mb.h / 2);
+    Object.assign(inst, { id: rid(), layer: activeLayer, symbolId: sym.id });
+    mutate(() => { shapes.push(inst); selIds = [inst.id]; selId = inst.id; });
+    message(`Placed “${sym.name}”`);
+  }
+  function updateSymbol() {
+    const sel = selShapes().filter(s => s.type !== 'text' && !s.symbolId);
+    if (sel.length !== 1) return message('Select exactly one object to update the symbol from');
+    if (!symbols.length) return message('No symbols yet');
+    const name = prompt('Update which symbol?\n' + symbols.map(x => x.name).join('\n'), symbols[0].name);
+    const sym = symbolNamed(name);
+    if (!sym) return message('No symbol with that name');
+    const s = sel[0], b = bbox(s), master = clone(s);
+    moveTo(master, s, -b.x, -b.y);
+    delete master.id; delete master.layer; delete master.symbolId; delete master.swatchId;
+    mutate(() => {
+      sym.shape = master;
+      shapes = shapes.map(o => {
+        if (o.symbolId !== sym.id) return o;
+        const ob = bbox(o), n = clone(master);
+        moveTo(n, master, ob.x, ob.y);
+        return Object.assign(n, { id: o.id, layer: o.layer, symbolId: sym.id });
+      });
+    });
+    message(`Updated “${sym.name}” and every copy of it`);
+  }
+
+  // ---------- pattern swatches ----------
+  // A pattern is a tile made from the selection. Shapes filled with it repeat the tile.
+  const patternNamed = name => patterns.find(x => x.name === (name || '').trim());
+  function makePattern() {
+    const sel = selShapes().filter(s => s.type !== 'text');
+    if (!sel.length) return message('Select the objects that make up one tile');
+    const type = (prompt('Tile type: grid or brick', 'grid') || '').trim().toLowerCase();
+    if (!['grid', 'brick'].includes(type)) return message('Tile type must be grid or brick');
+    const name = prompt('Pattern name:', 'Pattern ' + (patterns.length + 1));
+    if (!name || !name.trim()) return;
+    const bs = sel.map(bbox);
+    const x0 = Math.min(...bs.map(b => b.x)), y0 = Math.min(...bs.map(b => b.y));
+    const x1 = Math.max(...bs.map(b => b.x + b.w)), y1 = Math.max(...bs.map(b => b.y + b.h));
+    const items = sel.map(s => { const c = clone(s); moveTo(c, s, -x0, -y0); return c; });
+    const pat = { id: rid(), name: name.trim(), type, w: x1 - x0 || 1, h: y1 - y0 || 1, items };
+    mutate(() => { patterns = [...patterns, pat]; });
+    message(`Made pattern “${pat.name}” (${type}). Fill objects with it from Object › Fill with pattern`);
+  }
+  function fillWithPattern() {
+    const sel = selShapes().filter(s => s.type !== 'text');
+    if (!sel.length) return message('Select objects to fill');
+    if (!patterns.length) return message('No patterns yet. Use Object › Make pattern from selection');
+    const name = prompt('Fill with which pattern?\n' + patterns.map(x => x.name).join('\n'), patterns[0].name);
+    const pat = patternNamed(name);
+    if (!pat) return message('No pattern with that name');
+    mutate(() => sel.forEach(s => { s.patternId = pat.id; }));
+    message(`Filled with “${pat.name}”`);
+  }
+  // one <pattern> per tile; brick rows are offset by half a tile
+  function patternDef(p) {
+    const W = p.w, H = p.h, rows = p.type === 'brick' ? 2 : 1, TH = H * rows;
+    const plain = s => geom(s, s.fill, s.stroke, s.sw || 0);
+    let body = '';
+    for (let r = 0; r < rows; r++) {
+      const dy = r * H, off = r * W / 2;
+      [-1, 0, 1].forEach(i => [-1, 0, 1].forEach(j => {
+        const dx = off + i * W, ddy = dy + j * TH;
+        body += `<g transform="translate(${dx} ${ddy})">${p.items.map(plain).join('')}</g>`;
+      }));
+    }
+    return `<pattern id="pt${p.id}" patternUnits="userSpaceOnUse" width="${W}" height="${TH}">${body}</pattern>`;
+  }
+
+  // ---------- perspective grid (layout aid, view-only) ----------
+  // viewPrefs.persp.mode is '1' or '2'. Vanishing points are dragged on the canvas.
+  function persp() {
+    const ab = activeBox();
+    viewPrefs.persp = viewPrefs.persp || { mode: null };
+    if (!viewPrefs.persp.vp1) viewPrefs.persp.vp1 = { x: ab.x + ab.w * 0.5, y: ab.y + ab.h * 0.3 };
+    if (!viewPrefs.persp.vp2) viewPrefs.persp.vp2 = { x: ab.x + ab.w * 1.6, y: ab.y + ab.h * 0.3 };
+    return viewPrefs.persp;
+  }
+  function setPerspective(mode) {
+    persp().mode = mode; saveViewPrefs(); renderUI();
+    message(mode ? `Perspective grid: ${mode}-point. Drag the blue handles to move the vanishing points.` : 'Perspective grid off');
+  }
+  function perspectiveMarkup() {
+    const P = viewPrefs.persp;
+    if (!P || !P.mode) return '';
+    const ab = activeBox(), z = zoom, L = 4000, step = 50;
+    const line = (a, b, col) => `<line x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}" stroke="${col}" stroke-width="${1 / z}" opacity=".55" pointer-events="none"/>`;
+    let h = '';
+    const edgeL = y => ({ x: ab.x - L, y }), edgeR = y => ({ x: ab.x + ab.w + L, y });
+    const fan = (vp, anchors, col) => {
+      for (let y = ab.y - 200; y <= ab.y + ab.h + 200; y += step) {
+        const far = anchors(y);
+        const dx = far.x - vp.x, dy = far.y - vp.y;
+        if (Math.abs(dx) < 1e-6 && Math.abs(dy) < 1e-6) continue;
+        h += line(vp, { x: vp.x + dx * 4, y: vp.y + dy * 4 }, col);
+      }
+    };
+    fan(P.vp1, edgeL, '#37a0c6');
+    if (P.mode === '2') fan(P.vp2, edgeR, '#37a0c6');
+    [['vp1', P.vp1], ...(P.mode === '2' ? [['vp2', P.vp2]] : [])].forEach(([id, v]) => {
+      h += `<circle data-vp="${id}" cx="${v.x}" cy="${v.y}" r="${7 / z}" fill="#00abfe" stroke="#ffffff" stroke-width="${1.5 / z}" style="cursor:move"/>`;
+    });
+    return h;
+  }
+
+  // ---------- print marks and PDF-compatible AI ----------
+  // Builds one PDF page per artboard. Bleed adds crop marks, registration targets and a slug line.
+  function pdfDocument(bleed, slug) {
+    const pad = bleed > 0 ? bleed + 20 : 0;
+    const vis = visibleShapes();
+    const esc = t => String(t).replace(/[\\()]/g, '\\$&');
+    const pages = artboards.map(b => {
+      const ox = pad, oy = pad;
+      const T = (x, y) => [ox + (x - b.x), oy + (b.y + b.h - y)];
+      const W = b.w + 2 * pad, H = b.h + 2 * pad;
+      let c = '';
+      c += `${ox - bleed} ${oy - bleed} ${fmtN(b.w + 2 * bleed)} ${fmtN(b.h + 2 * bleed)} re W n\n`;
+      c += `1 1 1 rg\n${ox - bleed} ${oy - bleed} ${fmtN(b.w + 2 * bleed)} ${fmtN(b.h + 2 * bleed)} re f\n`;
+      vis.forEach(s => { c += pdfShapeOps(s, T); });
+      c += 'Q\n';
+      c = 'q\n' + c;
+      if (bleed > 0) {
+        c += '0 0 0 RG 0.5 w\n';
+        [[ox, oy], [ox + b.w, oy], [ox, oy + b.h], [ox + b.w, oy + b.h]].forEach(([cx, cy]) => {
+          const sx = cx === ox ? -1 : 1, sy = cy === oy ? -1 : 1;
+          c += `${fmtN(cx + sx * (bleed + 3))} ${fmtN(cy)} m ${fmtN(cx + sx * (bleed + 17))} ${fmtN(cy)} l S\n`;
+          c += `${fmtN(cx)} ${fmtN(cy + sy * (bleed + 3))} m ${fmtN(cx)} ${fmtN(cy + sy * (bleed + 17))} l S\n`;
+        });
+        // registration targets: a circle with crosshairs at the middle of each side
+        const reg = (rx, ry) => {
+          c += `0.5 w ${fmtN(rx - 5)} ${fmtN(ry)} m ${fmtN(rx + 5)} ${fmtN(ry)} l S ${fmtN(rx)} ${fmtN(ry - 5)} m ${fmtN(rx)} ${fmtN(ry + 5)} l S\n`;
+          const k = 0.5523 * 4;
+          c += `${fmtN(rx + 4)} ${fmtN(ry)} m ${fmtN(rx + 4)} ${fmtN(ry + k)} ${fmtN(rx + k)} ${fmtN(ry + 4)} ${fmtN(rx)} ${fmtN(ry + 4)} c`;
+          c += ` ${fmtN(rx - k)} ${fmtN(ry + 4)} ${fmtN(rx - 4)} ${fmtN(ry + k)} ${fmtN(rx - 4)} ${fmtN(ry)} c`;
+          c += ` ${fmtN(rx - 4)} ${fmtN(ry - k)} ${fmtN(rx - k)} ${fmtN(ry - 4)} ${fmtN(rx)} ${fmtN(ry - 4)} c`;
+          c += ` ${fmtN(rx + k)} ${fmtN(ry - 4)} ${fmtN(rx + 4)} ${fmtN(ry - k)} ${fmtN(rx + 4)} ${fmtN(ry)} c S\n`;
+        };
+        reg(ox + b.w / 2, oy - bleed - 10); reg(ox + b.w / 2, oy + b.h + bleed + 10);
+        reg(ox - bleed - 10, oy + b.h / 2); reg(ox + b.w + bleed + 10, oy + b.h / 2);
+        if (slug) {
+          const text = `${slug} | ${b.name} | ${b.w} x ${b.h} | bleed ${bleed} | ${new Date().toISOString().slice(0, 10)}`;
+          c += `0 0 0 rg BT /F1 6 Tf ${fmtN(ox)} 5 Td (${esc(text)}) Tj ET\n`;
+        }
+      }
+      return { w: W, h: H, trim: [ox, oy, ox + b.w, oy + b.h], content: c };
+    });
+    return makePDF(pages);
+  }
+  function exportPDF(fileName = 'illustrate.pdf') {
+    const bleed = parseFloat(prompt('Bleed in document units (0 = none; 9 is about 3 mm). Crop marks, registration marks and a slug line are added when bleed is above 0:', '9'));
+    if (!isFinite(bleed) || bleed < 0) return;
+    const isAi = fileName.endsWith('.ai');
+    const pdf = pdfDocument(bleed, isAi ? 'Illustrate AI (PDF-compatible)' : 'Illustrate');
+    download(fileName, new Blob([pdf], { type: 'application/pdf' }));
+    message((isAi ? 'AI file (PDF-compatible): ' : 'PDF: ') + artboards.length + ' page(s)' + (bleed > 0 ? ' with bleed, crop marks, registration marks and slug' : ''));
+  }
+  const exportAI = () => exportPDF('illustrate.ai');
+
+  // ---------- layered PSD ----------
+  // Writes an uncompressed RGBA PSD of the active artboard, one layer per document layer.
+  class Bin {
+    constructor() { this.a = []; }
+    u8(...v) { v.forEach(x => this.a.push(x & 255)); }
+    u16(v) { this.u8(v >> 8, v); }
+    u32(v) { this.u8(v >>> 24, v >>> 16, v >>> 8, v); }
+    str(s) { for (const ch of s) this.a.push(ch.charCodeAt(0) & 255); }
+    bytes(arr) { for (let i = 0; i < arr.length; i++) this.a.push(arr[i]); }
+    pad(n) { while (this.a.length % n) this.a.push(0); }
+    out() { return new Uint8Array(this.a); }
+  }
+  function rasterSvg(svgText, W, H) {
+    return new Promise((resolve, reject) => {
+      const url = URL.createObjectURL(new Blob([svgText], { type: 'image/svg+xml' }));
+      const img = new Image();
+      img.onload = () => {
+        const c = document.createElement('canvas'); c.width = W; c.height = H;
+        const cx = c.getContext('2d'); cx.drawImage(img, 0, 0, W, H);
+        URL.revokeObjectURL(url);
+        resolve(cx.getImageData(0, 0, W, H).data);
+      };
+      img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('could not rasterise a layer')); };
+      img.src = url;
+    });
+  }
+  function artboardSvg(b, shapeList) {
+    const body = shapeList.filter(s => !s.isMask && !s.lpHidden).map(shapeMarkup).join('');
+    return `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="${b.w}" height="${b.h}" viewBox="${b.x} ${b.y} ${b.w} ${b.h}"><defs>${defs.innerHTML}</defs>${body}</svg>`;
+  }
+  function psdFile(W, H, layerList, composite) {
+    const n = W * H;
+    const planes = px => [0, 1, 2, 3].map(k => { const p = new Uint8Array(n); for (let i = 0; i < n; i++) p[i] = px[i * 4 + k]; return p; });
+    const records = new Bin(), data = new Bin();
+    const recs = layerList.map(L => planes(L.px));
+    layerList.forEach((L, idx) => {
+      const name = L.name.slice(0, 200);
+      records.u32(0); records.u32(0); records.u32(H); records.u32(W);
+      records.u16(4);
+      [-1, 0, 1, 2].forEach(id => { records.u16(id & 0xffff); records.u32(2 + n); });
+      records.str('8BIM'); records.str('norm'); records.u8(255, 0, 0, 0);
+      const nameBlock = 1 + name.length;
+      const namePadded = nameBlock + ((4 - nameBlock % 4) % 4);
+      records.u32(4 + 4 + namePadded);
+      records.u32(0); records.u32(0);
+      records.u8(name.length); records.str(name);
+      for (let k = 0; k < namePadded - nameBlock; k++) records.u8(0);
+      [3, 0, 1, 2].forEach(k => { data.u16(0); data.bytes(recs[idx][k]); });   // channel order: alpha, R, G, B
+    });
+    const info = new Bin();
+    info.u16(layerList.length);
+    info.bytes(records.out()); info.bytes(data.out());
+    info.pad(2);
+    const lmi = new Bin();
+    lmi.u32(info.a.length); lmi.bytes(info.out());
+    lmi.u32(0);
+    const file = new Bin();
+    file.str('8BPS'); file.u16(1); file.u8(0, 0, 0, 0, 0, 0);
+    file.u16(4); file.u32(H); file.u32(W); file.u16(8); file.u16(3);
+    file.u32(0); file.u32(0);
+    file.u32(lmi.a.length); file.bytes(lmi.out());
+    file.u16(0);
+    file.bytes(planes(composite).reduce((acc, p) => acc.concat([...p]), []));
+    return file.out();
+  }
+  async function exportPSD() {
+    const b = activeBox(), W = Math.round(b.w), H = Math.round(b.h);
+    const layerList = [...layers].reverse().filter(L => L.visible !== false);
+    if (!layerList.length) return message('No visible layers to export');
+    try {
+      const list = [];
+      for (const L of layerList) {
+        const sh = shapes.filter(s => s.layer === L.id && !s.isMask && !s.lpHidden);
+        if (!sh.length) continue;
+        list.push({ name: L.name, px: await rasterSvg(artboardSvg(b, sh), W, H) });
+      }
+      const composite = await rasterSvg(artboardSvg(b, visibleShapes()), W, H);
+      download('illustrate.psd', new Blob([psdFile(W, H, list, composite)], { type: 'image/vnd.adobe.photoshop' }));
+      message(`PSD: ${list.length} layer(s) at ${W} × ${H}`);
+    } catch (e) { message('PSD export failed: ' + e.message); }
+  }
+
+  // ---------- perspective-aware save helpers ----------
+
   // ---------- rulers and guides ----------
   // Guides are part of the document: they are saved with the project and undoable.
   // Rulers and visibility are view settings kept in this browser.
@@ -1100,6 +1427,8 @@
 
   // called from the canvas pointerdown: starts moving an existing guide
   function startGuideDrag(e) {
+    const vp = e.target && e.target.dataset && e.target.dataset.vp;
+    if (vp) { gDrag = { mode: 'vp', id: vp }; e.preventDefault(); return true; }
     const id = e.target && e.target.dataset && e.target.dataset.guide;
     if (!id || !viewPrefs.guides || viewPrefs.guidesLocked) return false;
     const g = docGuides.find(x => x.id === id);
@@ -1116,12 +1445,14 @@
   function updateGuideDrag(e) {
     if (!gDrag) return;
     const p = toSvg(e);
+    if (gDrag.mode === 'vp') { persp()[gDrag.id] = { x: p.x, y: p.y }; renderUI(); return; }
     gDrag.pos = gDrag.o === 'h' ? p.y : p.x;
     renderUI();
   }
   function finishGuideDrag(e) {
     if (!gDrag) return;
     const d = gDrag; gDrag = null;
+    if (d.mode === 'vp') { saveViewPrefs(); renderUI(); return; }
     const onCanvas = !!e.target && svg.contains(e.target);
     if (d.mode === 'new') {
       if (!onCanvas) { renderUI(); return; }
@@ -1878,6 +2209,8 @@
       ['Export EPS', exportEPS],
       ['Export DXF', exportDXF],
       ['Export TIFF', exportTIFF],
+      ['Export AI (PDF-compatible)…', exportAI],
+      ['Export PSD (layers)…', exportPSD],
       ['Save as…', saveAs],
       ['Open…', openDialog],
       ['Export SVG', clickBtn('btn-svg')],
@@ -1891,6 +2224,17 @@
       ['Select all', selectAll]
     ],
     Object: [
+      ['Add fill layer', () => addPaintLayer('fill')],
+      ['Add stroke layer…', () => addPaintLayer('stroke')],
+      ['Clear extra layers', clearPaintLayers],
+      ['Save fill as swatch…', saveSwatch],
+      ['Apply swatch…', applySwatch],
+      ['Edit swatch colour…', editSwatch],
+      ['Make symbol from selection…', makeSymbol],
+      ['Place symbol…', placeSymbol],
+      ['Update symbol from selection…', updateSymbol],
+      ['Make pattern from selection…', makePattern],
+      ['Fill with pattern…', fillWithPattern],
       ['Round corners…', roundCorners],
       ['Make mesh gradient', makeMesh],
       ['Remove mesh gradient', removeMesh],
@@ -1938,6 +2282,9 @@
     ],
     View: [
       ['Rulers (Ctrl+Alt+R)', toggleRulers],
+      ['Perspective grid: 1-point', () => setPerspective('1')],
+      ['Perspective grid: 2-point', () => setPerspective('2')],
+      ['Perspective grid: off', () => setPerspective(null)],
       ['Guides show/hide', toggleGuides],
       ['Lock guides', toggleGuideLock],
       ['Clear guides', clearGuides],
@@ -2159,7 +2506,7 @@
     objs[1] = '<< /Type /Catalog /Pages 2 0 R >>';
     objs[2] = `<< /Type /Pages /Kids [${pages.map((p, i) => (3 + 2 * i) + ' 0 R').join(' ')}] /Count ${pages.length} >>`;
     pages.forEach((p, i) => {
-      objs[3 + 2 * i] = `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${fmtN(p.w)} ${fmtN(p.h)}] /TrimBox [${p.trim.map(fmtN).join(' ')}] /Contents ${4 + 2 * i} 0 R /Resources << >> >>`;
+      objs[3 + 2 * i] = `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${fmtN(p.w)} ${fmtN(p.h)}] /TrimBox [${p.trim.map(fmtN).join(' ')}] /Contents ${4 + 2 * i} 0 R /Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >> >>`;
       objs[4 + 2 * i] = `<< /Length ${p.content.length} >>\nstream\n${p.content}\nendstream`;
     });
     const N = objs.length - 1;
@@ -2174,34 +2521,6 @@
     for (let i = 1; i <= N; i++) out += String(offs[i]).padStart(10, '0') + ' 00000 n \n';
     out += `trailer\n<< /Size ${N + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
     return out;
-  }
-  function exportPDF() {
-    const bleed = parseFloat(prompt('Bleed in document units (0 = none; 9 is about 3 mm). Crop marks are added when bleed is above 0:', '9'));
-    if (!isFinite(bleed) || bleed < 0) return;
-    const pad = bleed > 0 ? bleed + 20 : 0;     // room outside the bleed for crop marks
-    const vis = visibleShapes();
-    const pages = artboards.map(b => {
-      const ox = pad, oy = pad;
-      const T = (x, y) => [ox + (x - b.x), oy + (b.y + b.h - y)];
-      const W = b.w + 2 * pad, H = b.h + 2 * pad;
-      let c = '';
-      c += `${ox - bleed} ${oy - bleed} ${fmtN(b.w + 2 * bleed)} ${fmtN(b.h + 2 * bleed)} re W n\n`;   // clip to bleed box
-      c += `1 1 1 rg\n${ox - bleed} ${oy - bleed} ${fmtN(b.w + 2 * bleed)} ${fmtN(b.h + 2 * bleed)} re f\n`;
-      vis.forEach(s => { c += pdfShapeOps(s, T); });
-      c += 'Q\n';
-      c = 'q\n' + c;
-      if (bleed > 0) {
-        c += '0 0 0 RG 0.5 w\n';
-        [[ox, oy], [ox + b.w, oy], [ox, oy + b.h], [ox + b.w, oy + b.h]].forEach(([cx, cy]) => {
-          const sx = cx === ox ? -1 : 1, sy = cy === oy ? -1 : 1;
-          c += `${fmtN(cx + sx * (bleed + 3))} ${fmtN(cy)} m ${fmtN(cx + sx * (bleed + 17))} ${fmtN(cy)} l S\n`;
-          c += `${fmtN(cx)} ${fmtN(cy + sy * (bleed + 3))} m ${fmtN(cx)} ${fmtN(cy + sy * (bleed + 17))} l S\n`;
-        });
-      }
-      return { w: W, h: H, trim: [ox, oy, ox + b.w, oy + b.h], content: c };
-    });
-    download('illustrate.pdf', new Blob([makePDF(pages)], { type: 'application/pdf' }));
-    message('PDF: ' + pages.length + ' page(s)' + (bleed > 0 ? ' with bleed and crop marks' : ''));
   }
   function exportEPS() {
     const b = activeBox();
@@ -2811,7 +3130,7 @@
 
   // ----- Projects: saved as files in ./projects by server.js -----
   let projectName = null, savedDoc = '';
-  const docStr = () => JSON.stringify({ shapes, layers, artboards, docGuides, styles });
+  const docStr = () => JSON.stringify({ shapes, layers, artboards, docGuides, styles, swatches, symbols, patterns });
   function setDocName() {
     const dirty = docStr() !== savedDoc ? ' •' : '';
     $('doc-name').textContent = (projectName || 'Untitled-1') + dirty;
@@ -2844,7 +3163,7 @@
     name = name || projectName;
     if (!name) return saveAs();
     try {
-      await api('PUT', name, encodeProject({ shapes, layers, artboards, docGuides, styles }));
+      await api('PUT', name, encodeProject({ shapes, layers, artboards, docGuides, styles, swatches, symbols, patterns }));
       projectName = name; savedDoc = docStr();
       localStorage.setItem('illustrate-last', name);
       setDocName(); message('Saved "' + name + '"');
@@ -2860,7 +3179,7 @@
   async function openProject(name) {
     try {
       const d = decodeProject(await api('GET', name));
-      shapes = d.shapes; layers = d.layers || []; artboards = d.artboards || []; docGuides = d.docGuides || []; styles = d.styles || [];
+      shapes = d.shapes; layers = d.layers || []; artboards = d.artboards || []; docGuides = d.docGuides || []; styles = d.styles || []; swatches = d.swatches || []; symbols = d.symbols || []; patterns = d.patterns || [];
       undoStack = []; redoStack = []; selIds = []; selId = null;
       projectName = name;
       localStorage.setItem('illustrate-last', name);
@@ -2912,7 +3231,7 @@
     defaultDoc();
     try {
       const v2 = JSON.parse(localStorage.getItem('illustrate-doc-v2') || 'null');
-      if (v2 && Array.isArray(v2.shapes)) { shapes = v2.shapes; layers = v2.layers || []; artboards = v2.artboards || []; docGuides = v2.docGuides || []; styles = v2.styles || []; ensureDoc(); return; }
+      if (v2 && Array.isArray(v2.shapes)) { shapes = v2.shapes; layers = v2.layers || []; artboards = v2.artboards || []; docGuides = v2.docGuides || []; styles = v2.styles || []; swatches = v2.swatches || []; symbols = v2.symbols || []; patterns = v2.patterns || []; ensureDoc(); return; }
       const v1 = JSON.parse(localStorage.getItem('illustrate-doc-v1') || 'null');
       if (Array.isArray(v1)) { shapes = v1; ensureDoc(); return; }
     } catch (e) {}
