@@ -45,7 +45,14 @@
   #tools button { width:100%; height:100%; padding:0; font-size:14px; background:transparent; border:1px solid transparent; color:#e8f4fa; }
   #tools button:hover { background:#11355e; }
   #tools button.on { background:#0c2d52; border-color:var(--accent); color:#ffffff; }
-  #stage { flex:1; overflow:auto; position:relative; background:#021734; }
+  #stage-host { flex:1; position:relative; min-width:0; min-height:0; }
+  #stage { position:absolute; inset:0; overflow:auto; background:#021734; }
+  .ruler { position:absolute; display:none; background:#06213f; font:9px Inter, Arial, sans-serif; z-index:5; overflow:hidden; }
+  .ruler text { fill:#37a0c6; }
+  #ruler-h { left:22px; top:0; width:calc(100% - 22px); height:22px; border-bottom:1px solid var(--line); }
+  #ruler-v { left:0; top:22px; height:calc(100% - 22px); width:22px; border-right:1px solid var(--line); }
+  #ruler-corner { left:0; top:0; width:22px; height:22px; border-right:1px solid var(--line); border-bottom:1px solid var(--line); }
+  body.rulers .ruler { display:block; }
   #projmodal { position:fixed; inset:0; background:rgba(0,0,0,.55); display:none; align-items:center; justify-content:center; z-index:200; }
   #projmodal .box { width:420px; max-height:70vh; display:flex; flex-direction:column; background:var(--panel); border:1px solid #34667b; border-radius:6px; padding:14px; box-shadow:0 12px 40px rgba(0,0,0,.6); }
   #projmodal h3 { margin:0 0 8px; font-size:12px; color:#f4fbff; letter-spacing:.4px; text-transform:uppercase; }
@@ -132,6 +139,7 @@
     <button data-tool="bucket" title="Live Paint bucket: click a Live Paint region to fill it (K)">◍</button>
   </nav>
 
+  <div id="stage-host">
   <div id="stage">
     <div id="canvas-wrap">
       <svg id="art" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 700" width="1000" height="700">
@@ -141,6 +149,10 @@
         <g id="ui"></g>
       </svg>
     </div>
+  </div>
+  <svg id="ruler-h" class="ruler"></svg>
+  <svg id="ruler-v" class="ruler"></svg>
+  <div id="ruler-corner" class="ruler"></div>
   </div>
 
   <aside>
@@ -316,7 +328,7 @@
   const $ = id => document.getElementById(id);
 
   // ---------- document state ----------
-  let shapes = [], layers = [], artboards = [];
+  let shapes = [], layers = [], artboards = [], docGuides = [];
   let activeLayer = null, activeBoard = null;
   let selId = null, selIds = [];
   let tool = 'select', zoom = 1;
@@ -330,13 +342,14 @@
   const rid = () => 'k' + Math.random().toString(36).slice(2, 9);
   const esc = t => String(t).replace(/[&<>"']/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[c]));
   const find = id => shapes.find(s => s.id === id);
-  const snap = () => JSON.stringify({ shapes, layers, artboards });
+  const snap = () => JSON.stringify({ shapes, layers, artboards, docGuides });
   const clone = o => JSON.parse(JSON.stringify(o));
   const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
 
   function defaultDoc() {
     layers = [{ id: 'L1', name: 'Layer 1', visible: true, locked: false }];
     artboards = [{ id: 'A1', name: 'Artboard 1', x: 0, y: 0, w: 1000, h: 700 }];
+    docGuides = [];
     activeLayer = 'L1'; activeBoard = 'A1';
     shapes = [];
   }
@@ -569,6 +582,7 @@
   function renderUI() {
     const z = zoom;
     let h = '';
+    h += guideMarkup();
     selIds.map(find).filter(Boolean).forEach(o => {
       const b = bbox(o);
       h += `<rect x="${b.x - 3 / z}" y="${b.y - 3 / z}" width="${b.w + 6 / z}" height="${b.h + 6 / z}" fill="none" stroke="#00abfe" stroke-width="${1 / z}" stroke-dasharray="${4 / z} ${3 / z}" pointer-events="none"/>`;
@@ -728,7 +742,7 @@
   }
 
   function save() {
-    try { localStorage.setItem('illustrate-doc-v2', JSON.stringify({ shapes, layers, artboards })); } catch (e) {}
+    try { localStorage.setItem('illustrate-doc-v2', JSON.stringify({ shapes, layers, artboards, docGuides })); } catch (e) {}
   }
 
   function refresh() {
@@ -738,6 +752,7 @@
     updatePanel(); updateButtons(); save(); setDocName();
     $('zoom-label').textContent = Math.round(zoom * 100) + '%';
     $('sb-zoom').textContent = Math.round(zoom * 100) + '%';
+    drawRulers();
   }
 
   function commit(before) {
@@ -752,7 +767,7 @@
 
   function restore(str) {
     const d = JSON.parse(str);
-    shapes = d.shapes; layers = d.layers; artboards = d.artboards;
+    shapes = d.shapes; layers = d.layers; artboards = d.artboards; docGuides = d.docGuides || [];
     refresh();
   }
   function undo() { if (!undoStack.length) return; redoStack.push(snap()); restore(undoStack.pop()); }
@@ -775,7 +790,7 @@
     guides = [];
     const ids = origs.map(o => o.o.id);
     const targets = shapes.filter(s => !ids.includes(s.id) && isSelectable(s)).map(s => bbox(s));
-    if (!targets.length) return { dx, dy };
+    if (!targets.length && !(viewPrefs.guides && docGuides.length)) return { dx, dy };
     const moved = origs.map(({ c }) => bbox(c, dx, dy));
     const gx0 = Math.min(...moved.map(b => b.x)), gy0 = Math.min(...moved.map(b => b.y));
     const gx1 = Math.max(...moved.map(b => b.x + b.w)), gy1 = Math.max(...moved.map(b => b.y + b.h));
@@ -787,10 +802,139 @@
       tx.forEach(a => mx.forEach(b => { const d = a - b; if (Math.abs(d) <= tol && (bestX === null || Math.abs(d) < Math.abs(bestX.d))) bestX = { d, at: a }; }));
       ty.forEach(a => my.forEach(b => { const d = a - b; if (Math.abs(d) <= tol && (bestY === null || Math.abs(d) < Math.abs(bestY.d))) bestY = { d, at: a }; }));
     });
+    if (viewPrefs.guides) docGuides.forEach(g => {
+      const arr = g.o === 'v' ? mx : my;
+      arr.forEach(b => { const d = g.pos - b; if (Math.abs(d) <= tol) {
+        if (g.o === 'v' && (bestX === null || Math.abs(d) < Math.abs(bestX.d))) bestX = { d, at: g.pos };
+        if (g.o === 'h' && (bestY === null || Math.abs(d) < Math.abs(bestY.d))) bestY = { d, at: g.pos };
+      } });
+    });
     if (bestX) { dx += bestX.d; guides.push({ x1: bestX.at, y1: gy0 - 2000, x2: bestX.at, y2: gy1 + 2000 }); }
     if (bestY) { dy += bestY.d; guides.push({ x1: gx0 - 2000, y1: bestY.at, x2: gx1 + 2000, y2: bestY.at }); }
     return { dx, dy };
   }
+
+  // ---------- rulers and guides ----------
+  // Guides are part of the document: they are saved with the project and undoable.
+  // Rulers and visibility are view settings kept in this browser.
+  let viewPrefs = JSON.parse(localStorage.getItem('illustrate-view') || '{}');
+  if (viewPrefs.guides === undefined) viewPrefs.guides = true;
+  const saveViewPrefs = () => { try { localStorage.setItem('illustrate-view', JSON.stringify(viewPrefs)); } catch (e) {} };
+  const RULER = 22;                 // ruler thickness in px
+  let gDrag = null;                 // { mode: 'new' | 'move', o, id, pos, before }
+
+  function drawRulers() {
+    if (!viewPrefs.rulers) return;
+    const m = svg.getScreenCTM();
+    if (!m) return;
+    const host = $('stage-host').getBoundingClientRect();
+    const RX = X => m.a * X + m.e - host.left - RULER;   // doc x -> ruler coordinate
+    const RY = Y => m.d * Y + m.f - host.top - RULER;    // doc y -> ruler coordinate
+    const step = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000].find(s => s * m.a >= 50) || 5000;
+    let h = '', v = '';
+    const x0 = (host.left - m.e) / m.a, x1 = (host.right - m.e) / m.a;
+    for (let k = Math.floor(x0 / step) * step; k <= x1; k += step) {
+      const x = RX(k);
+      h += `<line x1="${x}" y1="${RULER - 7}" x2="${x}" y2="${RULER}" stroke="#37a0c6"/><text x="${x + 2}" y="9">${k}</text>`;
+    }
+    const y0 = (host.top - m.f) / m.d, y1 = (host.bottom - m.f) / m.d;
+    for (let k = Math.floor(y0 / step) * step; k <= y1; k += step) {
+      const y = RY(k);
+      v += `<line x1="${RULER - 7}" y1="${y}" x2="${RULER}" y2="${y}" stroke="#37a0c6"/><text x="2" y="${y + 9}">${k}</text>`;
+    }
+    $('ruler-h').innerHTML = h;
+    $('ruler-v').innerHTML = v;
+  }
+
+  function applyRulerVisibility() {
+    document.body.classList.toggle('rulers', !!viewPrefs.rulers);
+    drawRulers();
+  }
+  function toggleRulers() {
+    viewPrefs.rulers = !viewPrefs.rulers; saveViewPrefs(); applyRulerVisibility();
+    message(viewPrefs.rulers ? 'Rulers shown. Drag from the top ruler for a horizontal guide, from the left ruler for a vertical one.' : 'Rulers hidden');
+  }
+  function toggleGuides() {
+    viewPrefs.guides = !viewPrefs.guides; saveViewPrefs(); renderUI();
+    message(viewPrefs.guides ? 'Guides shown' : 'Guides hidden');
+  }
+  function toggleGuideLock() {
+    viewPrefs.guidesLocked = !viewPrefs.guidesLocked; saveViewPrefs(); renderUI();
+    message(viewPrefs.guidesLocked ? 'Guides locked' : 'Guides unlocked');
+  }
+  function clearGuides() {
+    if (!docGuides.length) return message('There are no guides to clear');
+    mutate(() => { docGuides = []; });
+    message('Guides cleared');
+  }
+
+  function guideMarkup() {
+    if (!viewPrefs.guides) return '';
+    const z = zoom, L = 20000;
+    let h = '';
+    docGuides.forEach(g => {
+      const pos = gDrag && gDrag.mode === 'move' && gDrag.id === g.id ? gDrag.pos : g.pos;
+      const [x1, y1, x2, y2] = g.o === 'h' ? [-L, pos, L, pos] : [pos, -L, pos, L];
+      h += `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="#fe9901" stroke-width="${1 / z}" pointer-events="none"/>`;
+      if (!viewPrefs.guidesLocked)
+        h += `<line data-guide="${g.id}" x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="transparent" stroke-width="${8 / z}" style="cursor:${g.o === 'h' ? 'ns-resize' : 'ew-resize'}"/>`;
+    });
+    if (gDrag && gDrag.mode === 'new') {
+      const p = gDrag.pos, [x1, y1, x2, y2] = gDrag.o === 'h' ? [-L, p, L, p] : [p, -L, p, L];
+      h += `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="#fe9901" stroke-width="${1 / z}" stroke-dasharray="${4 / z} ${3 / z}" pointer-events="none"/>`;
+    }
+    return h;
+  }
+
+  // called from the canvas pointerdown: starts moving an existing guide
+  function startGuideDrag(e) {
+    const id = e.target && e.target.dataset && e.target.dataset.guide;
+    if (!id || !viewPrefs.guides || viewPrefs.guidesLocked) return false;
+    const g = docGuides.find(x => x.id === id);
+    if (!g) return false;
+    gDrag = { mode: 'move', id, o: g.o, pos: g.pos, before: snap() };
+    e.preventDefault();
+    return true;
+  }
+  function beginNewGuide(o, e) {
+    e.preventDefault();
+    gDrag = { mode: 'new', o, id: rid(), pos: 0 };
+    updateGuideDrag(e);
+  }
+  function updateGuideDrag(e) {
+    if (!gDrag) return;
+    const p = toSvg(e);
+    gDrag.pos = gDrag.o === 'h' ? p.y : p.x;
+    renderUI();
+  }
+  function finishGuideDrag(e) {
+    if (!gDrag) return;
+    const d = gDrag; gDrag = null;
+    const onCanvas = !!e.target && svg.contains(e.target);
+    if (d.mode === 'new') {
+      if (!onCanvas) { renderUI(); return; }
+      const pos = Math.round(d.pos * 10) / 10;
+      mutate(() => { docGuides = [...docGuides, { id: d.id, o: d.o, pos }]; });
+      message('Guide added');
+      return;
+    }
+    if (!onCanvas) {
+      mutate(() => { docGuides = docGuides.filter(x => x.id !== d.id); });
+      message('Guide deleted');
+      return;
+    }
+    const g = docGuides.find(x => x.id === d.id);
+    if (!g || Math.abs(g.pos - d.pos) < 0.05) { renderUI(); return; }
+    mutate(() => { g.pos = Math.round(d.pos * 10) / 10; });
+  }
+
+  window.addEventListener('pointermove', updateGuideDrag);
+  window.addEventListener('pointerup', finishGuideDrag);
+  $('ruler-h').addEventListener('pointerdown', e => beginNewGuide('h', e));
+  $('ruler-v').addEventListener('pointerdown', e => beginNewGuide('v', e));
+  $('stage').addEventListener('scroll', drawRulers);
+  window.addEventListener('resize', drawRulers);
+  applyRulerVisibility();
 
   // ---------- pen ----------
   function finishPen(closed) {
@@ -887,6 +1031,7 @@
   svg.addEventListener('pointerdown', e => {
     const p = toSvg(e);
     const before = snap();
+    if (startGuideDrag(e)) return;
 
     if (tool === 'shapebuilder') { sbDown(e, p, before); return; }
     if (tool === 'width') { widthDown(e, p, before); return; }
@@ -1565,6 +1710,10 @@
       ['Recolor artwork…', recolorArtwork]
     ],
     View: [
+      ['Rulers (Ctrl+Alt+R)', toggleRulers],
+      ['Guides show/hide', toggleGuides],
+      ['Lock guides', toggleGuideLock],
+      ['Clear guides', clearGuides],
       ['Zoom in', clickBtn('btn-zoom-in')],
       ['Zoom out', clickBtn('btn-zoom-out')],
       ['Fit artboard', clickBtn('btn-fit')]
@@ -1634,6 +1783,7 @@
     if (mod && k === 'z' && !e.shiftKey) { e.preventDefault(); undo(); return; }
     if (mod && (k === 'y' || (k === 'z' && e.shiftKey))) { e.preventDefault(); redo(); return; }
     if (mod && k === 'd') { e.preventDefault(); duplicate(); return; }
+    if (mod && e.altKey && e.code === 'KeyR') { e.preventDefault(); toggleRulers(); return; }
     if (mod && e.code === 'Digit7') { e.preventDefault(); e.altKey ? releaseClip() : makeClip(); return; }
     if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); deleteSel(); return; }
     const tools = { v: 'select', a: 'direct', w: 'wand', q: 'lasso', r: 'rect', e: 'ellipse', g: 'polygon', l: 'line', p: 'pen', b: 'brush', t: 'text', m: 'shapebuilder', k: 'bucket' };
@@ -2434,7 +2584,7 @@
 
   // ----- Projects: saved as files in ./projects by server.js -----
   let projectName = null, savedDoc = '';
-  const docStr = () => JSON.stringify({ shapes, layers, artboards });
+  const docStr = () => JSON.stringify({ shapes, layers, artboards, docGuides });
   function setDocName() {
     const dirty = docStr() !== savedDoc ? ' •' : '';
     $('doc-name').textContent = (projectName || 'Untitled-1') + dirty;
@@ -2467,7 +2617,7 @@
     name = name || projectName;
     if (!name) return saveAs();
     try {
-      await api('PUT', name, encodeProject({ shapes, layers, artboards }));
+      await api('PUT', name, encodeProject({ shapes, layers, artboards, docGuides }));
       projectName = name; savedDoc = docStr();
       localStorage.setItem('illustrate-last', name);
       setDocName(); message('Saved "' + name + '"');
@@ -2483,7 +2633,7 @@
   async function openProject(name) {
     try {
       const d = decodeProject(await api('GET', name));
-      shapes = d.shapes; layers = d.layers || []; artboards = d.artboards || [];
+      shapes = d.shapes; layers = d.layers || []; artboards = d.artboards || []; docGuides = d.docGuides || [];
       undoStack = []; redoStack = []; selIds = []; selId = null;
       projectName = name;
       localStorage.setItem('illustrate-last', name);
@@ -2535,7 +2685,7 @@
     defaultDoc();
     try {
       const v2 = JSON.parse(localStorage.getItem('illustrate-doc-v2') || 'null');
-      if (v2 && Array.isArray(v2.shapes)) { shapes = v2.shapes; layers = v2.layers || []; artboards = v2.artboards || []; ensureDoc(); return; }
+      if (v2 && Array.isArray(v2.shapes)) { shapes = v2.shapes; layers = v2.layers || []; artboards = v2.artboards || []; docGuides = v2.docGuides || []; ensureDoc(); return; }
       const v1 = JSON.parse(localStorage.getItem('illustrate-doc-v1') || 'null');
       if (Array.isArray(v1)) { shapes = v1; ensureDoc(); return; }
     } catch (e) {}
