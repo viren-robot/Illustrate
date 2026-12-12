@@ -489,7 +489,7 @@
       case 'image':
         return `<image href="${s.src}" x="${s.x}" y="${s.y}" width="${s.w}" height="${s.h}" preserveAspectRatio="none"/>`;
       case 'text':
-        return `<text x="${s.x}" y="${s.y + s.fs}" font-size="${s.fs}" font-family="${esc(s.font || 'Inter, Helvetica, Arial, sans-serif')}" font-weight="${s.weight || 800}" letter-spacing="${s.ls || 0}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}">${esc(s.text)}</text>`;
+        return `<text x="${s.x}" y="${s.y + s.fs}" font-size="${s.fs}" font-family="${esc(s.font || 'Inter, Helvetica, Arial, sans-serif')}" font-weight="${s.weight || 800}" letter-spacing="${s.ls || 0}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${s.otf ? ` style="font-feature-settings:${Object.entries(s.otf).map(([t, on]) => `"${t}" ${on ? 1 : 0}`).join(', ')}"` : ''}>${esc(s.text)}</text>`;
     }
     return '';
   }
@@ -2641,6 +2641,19 @@
     } catch (e) { console.warn('Typography unavailable:', e.message); }
     return FONT;
   })();
+  // HarfBuzz (MIT) shapes text with the font's own OpenType features; falls back to basic layout if it fails.
+  let HB = null, HBFONT = null, activeOtf = null;
+  const hbReady = (async () => {
+    try {
+      await fontReady;
+      if (!FONT) throw new Error('no font');
+      const mod = await import('./vendor/harfbuzz/index.mjs');
+      const data = await (await fetch('vendor/fonts/DejaVuSans.ttf')).arrayBuffer();
+      HBFONT = new mod.Font(new mod.Face(new mod.Blob(data)));
+      HB = mod;
+    } catch (e) { console.warn('OpenType shaping unavailable, using basic layout:', e.message); }
+    return HB;
+  })();
   async function needFont() {
     await fontReady;
     if (!FONT) { message('Type tools need the bundled font. Run the app with run.bat (localhost), not by opening the file directly.'); return false; }
@@ -2649,6 +2662,7 @@
   const selShapes = () => selIds.map(find).filter(Boolean);
   // glyph origins along one line (no kerning when turned off), with letter spacing
   function glyphRun(text, fs, ls) {
+    if (HB && HBFONT) return hbRun(text, fs, ls);
     const k = fs / FONT.unitsPerEm, items = [], chars = [...text];
     const gl = chars.map(c => FONT.charToGlyph(c));
     let x = 0;
@@ -2658,6 +2672,23 @@
       if (typeKern && i < gl.length - 1) adv += (FONT.kerningPairs[g.index + ',' + gl[i + 1].index] || 0) * k;
       x += adv + (ls || 0);
     });
+    return { items, width: x };
+  }
+  // Shape with HarfBuzz: ligatures, alternates and kerning come from the font, plus per-object feature switches.
+  function hbRun(text, fs, ls) {
+    const k = fs / FONT.unitsPerEm, items = [];
+    const feats = Object.entries(Object.assign({ kern: typeKern }, activeOtf || {}))
+      .map(([tag, on]) => new HB.Feature(tag, on ? 1 : 0));
+    const buf = new HB.Buffer();
+    buf.addText(text); buf.guessSegmentProperties();
+    HB.shape(HBFONT, buf, feats);
+    const infos = buf.getGlyphInfos(), pos = buf.getGlyphPositions();
+    let x = 0;
+    infos.forEach((inf, i) => {
+      items.push({ g: FONT.glyphs.get(inf.codepoint), x: x + pos[i].xOffset * k });
+      x += pos[i].xAdvance * k + (ls || 0);
+    });
+    if (buf.destroy) buf.destroy();
     return { items, width: x };
   }
   // Convert one glyph's commands into node-format contours, mapping each point with mapPt
@@ -2715,12 +2746,29 @@
   }
   const textSel = () => selShapes().filter(s => s.type === 'text');
 
+  // OpenType features for the selected text: e.g. "liga off, smcp on, salt on". Applies to outlines and the preview.
+  function setOpenTypeFeatures() {
+    const txt = textSel();
+    if (!txt.length) return message('Select text objects first');
+    const cur = txt[0].otf ? Object.entries(txt[0].otf).map(([t, on]) => `${t} ${on ? 'on' : 'off'}`).join(', ') : '';
+    const raw = prompt('OpenType features, e.g. "liga off, smcp on, salt on, onum on". Leave empty to use the font defaults:', cur);
+    if (raw === null) return;
+    const otf = {};
+    raw.split(',').map(x => x.trim()).filter(Boolean).forEach(part => {
+      const [tag, state] = part.split(/\s+/);
+      if (!/^[a-zA-Z0-9]{4}$/.test(tag || '')) return;
+      otf[tag] = !/^(off|0)$/i.test(state || 'on');
+    });
+    mutate(() => txt.forEach(s => { if (Object.keys(otf).length) s.otf = otf; else delete s.otf; }));
+    message(Object.keys(otf).length ? 'OpenType features set. Outlines and the preview use them.' : 'OpenType features reset to font defaults');
+  }
   async function createOutlines() {
     if (!await needFont()) return;
     const texts = textSel();
     if (!texts.length) return message('Select one or more text objects first');
     mutate(() => {
       const ids = texts.map(s => {
+        activeOtf = s.otf || null;
         const nodes = joinParts(outlineParts(s.text, s.fs, s.ls, straightPlace(s.x, s.y + s.fs)));
         return swapShape(s, outlineShape(s, nodes)).id;
       });
@@ -2731,6 +2779,7 @@
 
   async function typeOnPath() {
     if (!await needFont()) return;
+    activeOtf = (selShapes().find(s => s.type === 'text') || {}).otf || null;
     const sel = selShapes();
     const txt = sel.find(s => s.type === 'text');
     const pth = sel.find(s => s.type === 'path' && s !== txt);
@@ -2752,6 +2801,7 @@
 
   async function areaType() {
     if (!await needFont()) return;
+    activeOtf = (selShapes().find(s => s.type === 'text') || {}).otf || null;
     const sel = selShapes();
     const txt = sel.find(s => s.type === 'text');
     const frame = sel.find(s => s !== txt && (s.type !== 'path' || s.closed));
@@ -2867,6 +2917,7 @@
       ['Apply style…', applyStyle],
       ['Edit style…', editStyle],
       ['Create outlines', createOutlines],
+      ['OpenType features…', setOpenTypeFeatures],
       ['Type on a path…', typeOnPath],
       ['Area type in shape', areaType],
       ['Toggle kerning', toggleKerning]
