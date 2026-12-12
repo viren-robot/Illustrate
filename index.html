@@ -66,6 +66,12 @@
   #statusbar b { color:#e8f4fa; font-weight:600; }
   #canvas-wrap { padding:40px; display:inline-block; min-width:100%; min-height:100%; }
   #art { background:#2a2c32; box-shadow:0 10px 40px rgba(0,0,0,.5); display:block; user-select:none; touch-action:none; }
+  .ap-title { margin:8px 0 4px; color:var(--muted); font-size:11px; }
+  .ap-row { display:flex; gap:4px; align-items:center; flex-wrap:wrap; padding:4px 0; border-bottom:1px solid #0c2d52; font-size:11px; }
+  .ap-row > span { flex:1; min-width:60px; }
+  .ap-row input[type=number] { width:48px; }
+  .ap-row input[type=text] { width:70px; }
+  .ap-row button { padding:1px 5px; }
   aside { width:300px; background:var(--panel); border-left:1px solid var(--line); overflow-y:auto; padding:10px 12px 40px; }
   aside h3 { margin:14px 0 6px; font-size:11px; text-transform:uppercase; letter-spacing:.8px; color:var(--muted); }
   label.row { display:grid; grid-template-columns: 96px 1fr; align-items:center; gap:8px; margin:5px 0; }
@@ -241,6 +247,9 @@
 
       <h3>Appearance</h3>
       <label class="row">Opacity <input type="range" min="0" max="1" step="0.01" data-p="op"></label>
+      <div class="ap-title">Stacked appearance <span class="hint">top first</span></div>
+      <div id="appearance-list"></div>
+      <div class="row"><button id="ap-add-fill">+ Fill</button><button id="ap-add-stroke">+ Stroke</button></div>
       <div data-only="rect"><label class="row">Corner radius <input type="range" min="0" max="200" step="1" data-p="rx"></label></div>
 
       <div data-only="path">
@@ -760,6 +769,7 @@
     $('zoom-label').textContent = Math.round(zoom * 100) + '%';
     $('sb-zoom').textContent = Math.round(zoom * 100) + '%';
     drawRulers();
+    renderAppearance();
   }
 
   function commit(before) {
@@ -1031,6 +1041,7 @@
   // ---------- appearance: extra stacked fills and strokes ----------
   // s.paint is a list of layers drawn above the object's own fill and stroke, in order.
   function paintLayer(s, p) {
+    if (p.hidden) return '';
     const op = p.op == null ? 1 : p.op;
     if (p.kind === 'fill') return `<g opacity="${op}">${geom(s, p.c, 'none', 0)}</g>`;
     const dash = p.dash ? ` stroke-dasharray="${p.dash}"` : '';
@@ -1352,6 +1363,60 @@
   }
 
   // ---------- perspective-aware save helpers ----------
+
+  // ---------- appearance panel ----------
+  // Lists the selected object's base fill and stroke, then its extra layers, top first.
+  // Extra layers can be shown or hidden, reordered, recoloured, resized and removed.
+  function renderAppearance() {
+    const el = $('appearance-list');
+    if (!el) return;
+    const s = find(selId);
+    if (!s || s.type === 'text') { el.innerHTML = '<div class="hint">Select an object to see its appearance.</div>'; return; }
+    const list = s.paint || [];
+    let h = `<div class="ap-row"><span>Fill (base)</span><input type="color" data-base-f="fill" value="${s.fill}"></div>`;
+    h += `<div class="ap-row"><span>Stroke (base)</span><input type="color" data-base-f="stroke" value="${s.stroke}"></div>`;
+    for (let i = list.length - 1; i >= 0; i--) {
+      const p = list[i];
+      h += `<div class="ap-row" data-i="${i}">
+        <button data-ap="vis" title="Show or hide">${p.hidden ? '○' : '●'}</button>
+        <span>${p.kind === 'fill' ? 'Fill' : 'Stroke'} ${i + 1}</span>
+        <input type="color" data-f="c" value="${p.c}">
+        ${p.kind === 'stroke' ? `<input type="number" min="0" step="1" data-f="w" value="${p.w}" title="Width"><input type="text" data-f="dash" value="${p.dash || ''}" placeholder="dash" title="Dash pattern">` : ''}
+        <input type="range" min="0" max="1" step="0.05" data-f="op" value="${p.op == null ? 1 : p.op}" title="Opacity">
+        <button data-ap="up" title="Move up">▲</button><button data-ap="down" title="Move down">▼</button><button data-ap="del" title="Delete">✕</button>
+      </div>`;
+    }
+    if (!list.length) h += '<div class="hint">No extra layers. Add a fill or stroke below.</div>';
+    el.innerHTML = h;
+  }
+  const apTarget = () => { const s = find(selId); return s && s.type !== 'text' ? s : null; };
+  $('appearance-list').addEventListener('change', e => {
+    const s = apTarget(); if (!s) return;
+    if (e.target.dataset.baseF) {
+      const f = e.target.dataset.baseF, v = e.target.value;
+      mutate(() => { s[f] = v; });
+      return;
+    }
+    const row = e.target.closest('[data-i]');
+    if (!row || !s.paint) return;
+    const p = s.paint[+row.dataset.i];
+    if (!p) return;
+    const f = e.target.dataset.f;
+    const v = f === 'w' || f === 'op' ? parseFloat(e.target.value) : e.target.value;
+    mutate(() => { p[f] = v; });
+  });
+  $('appearance-list').addEventListener('click', e => {
+    const btn = e.target.closest('[data-ap]');
+    const s = apTarget();
+    if (!btn || !s || !s.paint) return;
+    const i = +btn.closest('[data-i]').dataset.i, act = btn.dataset.ap;
+    if (act === 'vis') mutate(() => { s.paint[i].hidden = !s.paint[i].hidden; });
+    if (act === 'del') mutate(() => { s.paint.splice(i, 1); if (!s.paint.length) delete s.paint; });
+    if (act === 'up' && i < s.paint.length - 1) mutate(() => { [s.paint[i], s.paint[i + 1]] = [s.paint[i + 1], s.paint[i]]; });
+    if (act === 'down' && i > 0) mutate(() => { [s.paint[i], s.paint[i - 1]] = [s.paint[i - 1], s.paint[i]]; });
+  });
+  $('ap-add-fill').onclick = () => addPaintLayer('fill');
+  $('ap-add-stroke').onclick = () => addPaintLayer('stroke');
 
   // ---------- rulers and guides ----------
   // Guides are part of the document: they are saved with the project and undoable.
