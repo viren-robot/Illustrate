@@ -616,6 +616,7 @@
   function renderUI() {
     const z = zoom;
     let h = '';
+    h += pixelGridMarkup();
     h += guideMarkup();
     h += perspectiveMarkup();
     selIds.map(find).filter(Boolean).forEach(o => {
@@ -830,7 +831,7 @@
     guides = [];
     const ids = origs.map(o => o.o.id);
     const targets = shapes.filter(s => !ids.includes(s.id) && isSelectable(s)).map(s => bbox(s));
-    if (!targets.length && !(viewPrefs.guides && docGuides.length)) return { dx, dy };
+    if (!targets.length && !(viewPrefs.guides && docGuides.length) && !viewPrefs.pixelSnap) return { dx, dy };
     const moved = origs.map(({ c }) => bbox(c, dx, dy));
     const gx0 = Math.min(...moved.map(b => b.x)), gy0 = Math.min(...moved.map(b => b.y));
     const gx1 = Math.max(...moved.map(b => b.x + b.w)), gy1 = Math.max(...moved.map(b => b.y + b.h));
@@ -851,6 +852,12 @@
     });
     if (bestX) { dx += bestX.d; guides.push({ x1: bestX.at, y1: gy0 - 2000, x2: bestX.at, y2: gy1 + 2000 }); }
     if (bestY) { dy += bestY.d; guides.push({ x1: gx0 - 2000, y1: bestY.at, x2: gx1 + 2000, y2: bestY.at }); }
+    if (viewPrefs.pixelSnap) {
+      const base = origs.map(({ c }) => bbox(c));
+      const bx = Math.min(...base.map(b => b.x)), by = Math.min(...base.map(b => b.y));
+      if (!bestX) dx += Math.round(bx + dx) - (bx + dx);
+      if (!bestY) dy += Math.round(by + dy) - (by + dy);
+    }
     return { dx, dy };
   }
 
@@ -1754,6 +1761,23 @@
     message('Guides cleared');
   }
 
+  function pixelGridMarkup() {
+    if (!viewPrefs.pixelGrid || zoom < 8) return '';
+    const ab = activeBox();
+    if (!ab || ab.w + ab.h > 4000) return '';
+    let d = '';
+    for (let x = Math.ceil(ab.x); x <= ab.x + ab.w; x++) d += `M${x} ${ab.y}V${ab.y + ab.h}`;
+    for (let y = Math.ceil(ab.y); y <= ab.y + ab.h; y++) d += `M${ab.x} ${y}H${ab.x + ab.w}`;
+    return `<path d="${d}" stroke="rgba(55,160,198,0.35)" stroke-width="${1 / zoom}" fill="none" pointer-events="none"/>`;
+  }
+  function togglePixelGrid() {
+    viewPrefs.pixelGrid = !viewPrefs.pixelGrid; saveViewPrefs(); renderUI();
+    message(viewPrefs.pixelGrid ? 'Pixel grid shown (zoom to 800% or more to see it)' : 'Pixel grid hidden');
+  }
+  function togglePixelSnap() {
+    viewPrefs.pixelSnap = !viewPrefs.pixelSnap; saveViewPrefs();
+    message(viewPrefs.pixelSnap ? 'Snap to pixel on: moved objects land on whole units' : 'Snap to pixel off');
+  }
   function guideMarkup() {
     if (!viewPrefs.guides) return '';
     const z = zoom, L = 20000;
@@ -2335,7 +2359,7 @@
   $('btn-undo').onclick = undo;
   $('btn-redo').onclick = redo;
   function setZoom(z) {
-    zoom = Math.min(4, Math.max(0.2, z));
+    zoom = Math.min(8, Math.max(0.2, z));
     refresh();
   }
   $('btn-zoom-in').onclick = () => setZoom(zoom * 1.25);
@@ -2640,6 +2664,8 @@
     ],
     View: [
       ['Rulers (Ctrl+Alt+R)', toggleRulers],
+      ['Pixel grid', togglePixelGrid],
+      ['Snap to pixel', togglePixelSnap],
       ['Perspective grid: 1-point', () => setPerspective('1')],
       ['Perspective grid: 2-point', () => setPerspective('2')],
       ['Perspective grid: off', () => setPerspective(null)],
