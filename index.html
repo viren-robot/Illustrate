@@ -554,7 +554,7 @@
     } else {
       face = geom(s, fv, stroke, sw);
     }
-    if (s.paint && s.paint.length && s.type !== 'text') face += s.paint.map(p => paintLayer(s, p)).join('');
+    if (s.paint && s.paint.length) face += s.paint.map(p => paintLayer(s, p)).join('');
     if (s.inner.on) face = `<g filter="url(#in${s.id})">${face}</g>`;
     if (s.bevel.on) face = `<g filter="url(#bv${s.id})">${face}</g>`;
 
@@ -1500,8 +1500,8 @@
     return `<g opacity="${op}">${geom(s, 'none', p.c, p.w).replace('stroke-linecap', dash.trim() + ' stroke-linecap')}</g>`;
   }
   function addPaintLayer(kind) {
-    const sel = selShapes().filter(s => s.type !== 'text');
-    if (!sel.length) return message('Select objects first (text is not supported here)');
+    const sel = selShapes();
+    if (!sel.length) return message('Select objects first');
     const c = currentFill();
     let w = 0, dash = '';
     if (kind === 'stroke') {
@@ -1823,7 +1823,7 @@
     const el = $('appearance-list');
     if (!el) return;
     const s = find(selId);
-    if (!s || s.type === 'text') { el.innerHTML = '<div class="hint">Select an object to see its appearance.</div>'; return; }
+    if (!s) { el.innerHTML = '<div class="hint">Select an object to see its appearance.</div>'; return; }
     const list = s.paint || [];
     let h = `<div class="ap-row"><span>Fill (base)</span><input type="color" data-base-f="fill" value="${s.fill}"></div>`;
     h += `<div class="ap-row"><span>Stroke (base)</span><input type="color" data-base-f="stroke" value="${s.stroke}"></div>`;
