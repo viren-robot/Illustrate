@@ -358,6 +358,7 @@
   // ---------- document state ----------
   let shapes = [], layers = [], artboards = [], docGuides = [], styles = [], swatches = [], symbols = [], patterns = [];
   let activeLayer = null, activeBoard = null;
+  let isolateSet = null;   // view-only: ids of isolated objects, or null
   let selId = null, selIds = [];
   let tool = 'select', zoom = 1;
   let undoStack = [], redoStack = [];
@@ -575,7 +576,7 @@
   }
 
   const layerOf = s => layers.find(l => l.id === s.layer) || layers[0];
-  const isSelectable = s => layerOf(s).visible && !layerOf(s).locked && !s.isMask && !s.lpHidden;
+  const isSelectable = s => layerOf(s).visible && !layerOf(s).locked && !s.isMask && !s.lpHidden && (!isolateSet || isolateSet.has(s.id));
 
   // ---------- rendering ----------
   function render() {
@@ -588,7 +589,7 @@
       `<rect x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}" fill="#ffffff" data-artboard="${b.id}"/>` +
       `<text x="${b.x}" y="${b.y - 10}" font-size="14" font-family="Inter, Arial, sans-serif" fill="#9aa0ad" data-artboard="${b.id}" style="cursor:pointer">${esc(b.name)}</text>`
     ).join('');
-    content.innerHTML = shapes.filter(s => !s.isMask && !s.lpHidden && layerOf(s).visible).map(shapeMarkup).join('');
+    content.innerHTML = shapes.filter(s => !s.isMask && !s.lpHidden && layerOf(s).visible && (!isolateSet || isolateSet.has(s.id))).map(shapeMarkup).join('');
     setViewBox();
   }
 
@@ -939,6 +940,64 @@
       });
     });
     message('Released opacity mask');
+  }
+
+  // ---------- isolation mode and find/replace ----------
+  // Isolation is a view setting: only the isolated objects are drawn and selectable.
+  function isolateSelection() {
+    const sel = selShapes();
+    if (!sel.length) return message('Select objects to isolate');
+    isolateSet = new Set(sel.map(s => s.id));
+    render(); renderUI(); updateButtons();
+    message(`Isolated ${sel.length} object(s). Object › Exit isolation returns to the whole artwork`);
+  }
+  function exitIsolation() {
+    if (!isolateSet) return message('Not in isolation mode');
+    isolateSet = null;
+    render(); renderUI(); updateButtons();
+    message('Left isolation mode');
+  }
+  function findObjects() {
+    const q = prompt('Find objects. Examples:\n  type:rect\n  fill:#ff6600\n  text:hello\n  stroke:#000000', '');
+    if (!q || !q.includes(':')) return;
+    const [key, raw] = [q.slice(0, q.indexOf(':')).trim().toLowerCase(), q.slice(q.indexOf(':') + 1).trim().toLowerCase()];
+    const hit = s => {
+      if (s.isMask) return false;
+      if (key === 'type') return s.type === raw;
+      if (key === 'fill') return (s.fill || '').toLowerCase() === raw;
+      if (key === 'stroke') return (s.stroke || '').toLowerCase() === raw;
+      if (key === 'text') return s.type === 'text' && (s.text || '').toLowerCase().includes(raw);
+      return false;
+    };
+    const ids = shapes.filter(hit).map(s => s.id);
+    if (!ids.length) return message('Nothing matches ' + q);
+    selIds = ids; selId = ids[0]; refresh();
+    message(`Found and selected ${ids.length} object(s)`);
+  }
+  function replaceColour() {
+    const from = prompt('Replace this colour (hex, e.g. #ff6600):', '#ff6600');
+    if (!from) return;
+    const to = prompt('With this colour (hex):', '#00abfe');
+    if (!to) return;
+    const a = from.trim().toLowerCase(), c = to.trim().toLowerCase();
+    if (!/^#[0-9a-f]{6}$/.test(a) || !/^#[0-9a-f]{6}$/.test(c)) return message('Use six-digit hex colours like #ff6600');
+    let n = 0;
+    mutate(() => shapes.forEach(s => {
+      ['fill', 'fill2', 'stroke'].forEach(k => { if ((s[k] || '').toLowerCase() === a) { s[k] = c; n++; } });
+      if (s.stops) s.stops.forEach(st => { if ((st.c || '').toLowerCase() === a) { st.c = c; n++; } });
+    }));
+    message(`Replaced ${n} colour use(s) of ${a} with ${c}`);
+  }
+  function replaceText() {
+    const from = prompt('Find this text in text objects:', '');
+    if (!from) return;
+    const to = prompt('Replace with:', '');
+    if (to === null) return;
+    let n = 0;
+    mutate(() => shapes.forEach(s => {
+      if (s.type === 'text' && s.text && s.text.includes(from)) { s.text = s.text.split(from).join(to); n++; }
+    }));
+    message(`Replaced text in ${n} object(s)`);
   }
 
   function newStyle() {
@@ -2509,7 +2568,10 @@
       ['Redo', clickBtn('btn-redo')],
       ['Duplicate', clickBtn('btn-dup')],
       ['Delete', clickBtn('btn-del')],
-      ['Select all', selectAll]
+      ['Select all', selectAll],
+      ['Find objects…', findObjects],
+      ['Replace colour…', replaceColour],
+      ['Replace text…', replaceText]
     ],
     Object: [
       ['Add fill layer', () => addPaintLayer('fill')],
@@ -2518,6 +2580,8 @@
       ['Blend mode…', setBlendMode],
       ['Save graphic style…', saveGraphicStyle],
       ['Apply graphic style…', applyGraphicStyle],
+      ['Isolate selection', isolateSelection],
+      ['Exit isolation', exitIsolation],
       ['Make opacity mask', makeOpacityMask],
       ['Release opacity mask', releaseOpacityMask],
       ['Save fill as swatch…', saveSwatch],
