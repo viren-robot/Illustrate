@@ -76,6 +76,11 @@
   .ap-row button { padding:1px 5px; }
   #d3 { position:fixed; inset:30px; z-index:60; background:#021734; border:1px solid var(--line); border-radius:6px; padding:10px; display:flex; flex-direction:column; gap:8px; box-shadow:0 20px 60px rgba(0,0,0,.6); }
   #d3[hidden] { display:none; }
+  #gp { position:fixed; inset:30px; z-index:60; background:#021734; border:1px solid var(--line); border-radius:6px; padding:10px; display:flex; flex-direction:column; gap:8px; box-shadow:0 20px 60px rgba(0,0,0,.6); }
+  #gp[hidden] { display:none; }
+  #gp-grid { flex:1; min-height:0; overflow:auto; display:grid; grid-template-columns:repeat(auto-fill, minmax(56px, 1fr)); gap:4px; align-content:start; }
+  #gp-grid button { height:56px; font-size:26px; padding:0; background:var(--panel); border:1px solid var(--line); color:var(--text); border-radius:4px; cursor:pointer; }
+  #gp-grid button:hover { border-color:var(--accent); }
   .d3-bar { display:flex; gap:12px; align-items:center; flex-wrap:wrap; }
   .d3-bar input[type=number] { width:70px; }
   #d3-canvas { flex:1; min-height:0; width:100%; border-radius:4px; cursor:grab; }
@@ -315,6 +320,14 @@
     </p>
   </aside>
 </main>
+<div id="gp" hidden>
+  <div class="d3-bar"><strong>Glyphs</strong>
+    <input id="gp-filter" placeholder="Filter: one character, U+0041, or 41" style="width:260px">
+    <span id="gp-font" class="hint"></span><span class="spacer"></span>
+    <button id="gp-close">Close</button></div>
+  <div id="gp-grid"></div>
+  <div class="hint">Click a glyph to add it to the selected text. Alternates from the font's OpenType features are not listed yet.</div>
+</div>
 <div id="d3" hidden>
   <div class="d3-bar"><strong>3D lathe and surface mapping</strong>
     <label>Segments <input id="d3-segments" type="range" min="8" max="128" value="48"> <span id="d3-segments-label">48</span></label>
@@ -1223,6 +1236,57 @@
     return out;
   }
 
+  // ---------- glyph panel ----------
+  let gpFont = null, gpTargetId = null;
+  function openGlyphs() {
+    const txt = textSel()[0];
+    if (!txt) return message('Select a text object first, then open the glyph panel');
+    if (!FONT) return message('The glyph panel needs the bundled font');
+    gpTargetId = txt.id;
+    gpFont = txt.axes && VAR ? VAR.ot : FONT;
+    $('gp-font').textContent = gpFont === FONT ? 'DejaVu Sans' : 'Inter (variable)';
+    $('gp-filter').value = '';
+    $('gp').hidden = false;
+    renderGlyphs();
+  }
+  function glyphEntries() {
+    const out = [];
+    const n = gpFont.glyphs.length;
+    for (let i = 0; i < n; i++) {
+      const g = gpFont.glyphs.get(i);
+      if (g.unicode !== undefined) out.push({ cp: g.unicode, gid: i });
+    }
+    return out.sort((a, b) => a.cp - b.cp);
+  }
+  function renderGlyphs() {
+    if (!gpFont) return;
+    const q = $('gp-filter').value.trim();
+    let list = glyphEntries();
+    if (q) {
+      const hex = q.replace(/^u\+/i, '');
+      if ([...q].length === 1) list = list.filter(e => e.cp === q.codePointAt(0));
+      else if (/^[0-9a-f]{2,6}$/i.test(hex)) list = list.filter(e => e.cp === parseInt(hex, 16));
+      else list = [];
+    }
+    list = list.slice(0, 600);
+    $('gp-grid').innerHTML = list.map(e => {
+      const ch = String.fromCodePoint(e.cp);
+      return `<button data-cp="${e.cp}" title="U+${e.cp.toString(16).toUpperCase().padStart(4, '0')}" style="font-family:${gpFont === FONT ? 'DejaVu Sans' : "'Illustrate Inter'"}">${esc(ch)}</button>`;
+    }).join('') || '<div class="hint">No glyph matches that filter</div>';
+  }
+  function gpInsert(cp) {
+    const s0 = shapes.find(x => x.id === gpTargetId);
+    if (!s0) return message('The text object is gone. Select a text object and open the glyph panel again');
+    const ch = String.fromCodePoint(cp);
+    mutate(() => { const s = shapes.find(x => x.id === gpTargetId); if (s) s.text = (s.text || '') + ch; });
+    message(`Added ${ch} (U+${cp.toString(16).toUpperCase().padStart(4, '0')})`);
+  }
+  function setupGlyphPanel() {
+    $('gp-filter').addEventListener('input', renderGlyphs);
+    $('gp-grid').addEventListener('click', e => { const b = e.target.closest('button[data-cp]'); if (b) gpInsert(parseInt(b.dataset.cp, 10)); });
+    $('gp-close').onclick = () => { $('gp').hidden = true; };
+  }
+
   function newStyle() {
     const txt = textSel();
     if (!txt.length) return message('Select a text object to base the style on');
@@ -1805,6 +1869,7 @@
   });
   $('ap-add-fill').onclick = () => addPaintLayer('fill');
   $('d3-place').onclick = () => d3Place();
+  setupGlyphPanel();
   $('d3-close').onclick = () => d3Close();
   $('ap-add-stroke').onclick = () => addPaintLayer('stroke');
 
@@ -2971,6 +3036,7 @@
       ['Create outlines', createOutlines],
       ['OpenType features…', setOpenTypeFeatures],
       ['Variable font axes…', setVariableAxes],
+      ['Glyph panel…', openGlyphs],
       ['Type on a path…', typeOnPath],
       ['Area type in shape', areaType],
       ['Toggle kerning', toggleKerning]
