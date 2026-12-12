@@ -1007,6 +1007,109 @@
     message(`Replaced text in ${n} object(s)`);
   }
 
+  // ---------- brush library: calligraphic, scatter, pattern (Paper.js) ----------
+  // Calligraphic turns the selected path into a filled outline whose width depends on direction.
+  // Scatter and pattern place copies of a shape along the selected path.
+  function brushPath() {
+    const p = selShapes().find(s => s.type === 'path');
+    if (!p) { message('Select a path first'); return null; }
+    if (!paperReady()) { message('Brushes need the Paper.js engine, which did not load'); return null; }
+    return p;
+  }
+  const brushColour = p => (p.stroke && p.stroke !== 'none' ? p.stroke : p.fill) || '#000000';
+  const seedOf = str => { let h = 2166136261; for (const c of String(str)) h = Math.imul(h ^ c.charCodeAt(0), 16777619) >>> 0; return h || 1; };
+  function seededRandom(seed) {
+    let x = seed >>> 0 || 1;
+    return () => { x ^= x << 13; x >>>= 0; x ^= x >>> 17; x ^= x << 5; x >>>= 0; return x / 4294967296; };
+  }
+  function calligraphicBrush() {
+    const p = brushPath(); if (!p) return;
+    if (p.closed) return message('Calligraphic brush works on open paths');
+    const W = parseFloat(prompt('Nib width (pixels):', '12'));
+    if (!(W > 0)) return;
+    const angle = (parseFloat(prompt('Nib angle (degrees):', '45')) || 0) * Math.PI / 180;
+    const pp = toPaper(p); if (!pp) return;
+    const len = pp.length, step = Math.max(0.5, len / 500);
+    const left = [], right = [];
+    for (let u = 0; u <= len + 1e-6; u += step) {
+      const pt = pp.getPointAt(Math.min(u, len)), t = pp.getTangentAt(Math.min(u, len));
+      const w = Math.max(0.3, W * Math.abs(Math.sin(Math.atan2(t.y, t.x) - angle))) / 2;
+      left.push({ x: pt.x - t.y * w, y: pt.y + t.x * w });
+      right.push({ x: pt.x + t.y * w, y: pt.y - t.x * w });
+    }
+    pp.remove();
+    const outline = left.concat(right.reverse());
+    const before = snap();
+    p.nodes = outline.map(q => ({ x: q.x, y: q.y, in: null, out: null }));
+    p.closed = true; p.fill = brushColour(p); p.stroke = 'none'; p.sw = 0;
+    delete p.widths; delete p.brush;
+    commit(before);
+    message(`Calligraphic brush: outline made with a ${W}px nib at ${Math.round(angle * 180 / Math.PI)}°`);
+  }
+  // Copies of a shape (the selected non-path object, or a small dot) placed along the path.
+  function brushSource(p, asPattern) {
+    const src = selShapes().find(s => s.type !== 'path' && s.type !== 'text');
+    if (src) return src;
+    if (asPattern) return null;
+    return { type: 'ellipse', x: 0, y: 0, w: 8, h: 8, fill: brushColour(p), stroke: 'none', sw: 0 };
+  }
+  function placeBrushCopies(p, pp, src, positions) {
+    const made = [];
+    positions.forEach(({ u, off, scale, rot, follow }) => {
+      const item = toPaper(src); if (!item) return;
+      const t = pp.getTangentAt(u), pt = pp.getPointAt(u);
+      const n = { x: -t.y, y: t.x };
+      item.scale(scale);
+      item.position = new paper.Point(pt.x + n.x * off, pt.y + n.y * off);
+      if (follow) item.rotate(Math.atan2(t.y, t.x) * 180 / Math.PI + rot);
+      else item.rotate(rot);
+      fromPaper(item).forEach(run => {
+        const s = newShape('path', 0, 0, 0, 0);
+        Object.assign(s, { nodes: run.nodes, closed: run.closed, layer: p.layer,
+          fill: src.fill && src.fill !== 'none' ? src.fill : brushColour(p), stroke: 'none', sw: 0,
+          op: src.op === undefined ? 1 : src.op });
+        made.push(s);
+      });
+      item.remove();
+    });
+    return made;
+  }
+  function scatterBrush() {
+    const p = brushPath(); if (!p) return;
+    const pp = toPaper(p); if (!pp) return;
+    const src = brushSource(p, false);
+    const spacing = parseFloat(prompt('Spacing between copies (pixels):', '20'));
+    if (!(spacing > 0)) { pp.remove(); return; }
+    const spread = parseFloat(prompt('Spread away from the path (pixels):', '10')) || 0;
+    const rnd = seededRandom(seedOf(p.id + ':' + spacing));
+    const positions = [];
+    for (let u = 0; u <= pp.length; u += spacing) {
+      positions.push({ u, off: (rnd() * 2 - 1) * spread, scale: 0.6 + rnd() * 0.8, rot: rnd() * 360, follow: false });
+    }
+    const made = placeBrushCopies(p, pp, src, positions);
+    pp.remove();
+    mutate(() => { shapes = [...shapes, ...made]; selIds = made.map(s => s.id); selId = selIds[0] || null; });
+    message(`Scatter brush: ${made.length} object(s) placed along the path`);
+  }
+  function patternBrush() {
+    const p = brushPath(); if (!p) return;
+    const src = brushSource(p, true);
+    if (!src) return message('Select a shape (not a path) and a path: the shape is repeated along the path');
+    const pp = toPaper(p); if (!pp) return;
+    const probe = toPaper(src); if (!probe) { pp.remove(); return; }
+    const size = Math.max(probe.bounds.width, probe.bounds.height); probe.remove();
+    const gap = parseFloat(prompt('Gap between repeats (pixels):', '4'));
+    if (gap === null || isNaN(gap)) { pp.remove(); return; }
+    const positions = [];
+    for (let u = size / 2; u <= pp.length - size / 2; u += size + gap) {
+      positions.push({ u, off: 0, scale: 1, rot: 0, follow: true });
+    }
+    const made = placeBrushCopies(p, pp, src, positions);
+    pp.remove();
+    mutate(() => { shapes = [...shapes, ...made]; selIds = made.map(s => s.id); selId = selIds[0] || null; });
+    message(`Pattern brush: ${made.length} repeat(s) along the path`);
+  }
+
   function newStyle() {
     const txt = textSel();
     if (!txt.length) return message('Select a text object to base the style on');
@@ -2606,6 +2709,9 @@
       ['Apply graphic style…', applyGraphicStyle],
       ['Isolate selection', isolateSelection],
       ['Exit isolation', exitIsolation],
+      ['Calligraphic brush…', calligraphicBrush],
+      ['Scatter brush…', scatterBrush],
+      ['Pattern brush…', patternBrush],
       ['Make opacity mask', makeOpacityMask],
       ['Release opacity mask', releaseOpacityMask],
       ['Save fill as swatch…', saveSwatch],
