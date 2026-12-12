@@ -465,6 +465,11 @@
     return pts;
   }
   function bbox(s, dx = 0, dy = 0) {
+    if (s.type === 'text' && s.along) {
+      const xs = s.along.nodes.map(n => n.x + s.x + dx), ys = s.along.nodes.map(n => n.y + s.y + dy);
+      const x0 = Math.min(...xs), y0 = Math.min(...ys) - s.fs;
+      return { x: x0, y: y0, w: Math.max(...xs) - x0, h: Math.max(...ys) - y0 + s.fs };
+    }
     if (s.type === 'path') {
       if (!s.nodes.length) return { x: dx, y: dy, w: 0, h: 0 };
       const xs = s.nodes.map(n => n.x), ys = s.nodes.map(n => n.y);
@@ -503,6 +508,9 @@
       case 'image':
         return `<image href="${s.src}" x="${s.x}" y="${s.y}" width="${s.w}" height="${s.h}" preserveAspectRatio="none"/>`;
       case 'text':
+        if (s.along) {
+          return `<path id="tp${s.id}" d="${nodesToD(shiftNodes(s.along.nodes, s.x, s.y), s.along.closed)}" fill="none" stroke="none"/><text font-size="${s.fs}" font-family="${esc(s.font || 'Inter, Helvetica, Arial, sans-serif')}" font-weight="${s.weight || 800}" letter-spacing="${s.ls || 0}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"><textPath href="#tp${s.id}">${esc(s.text)}</textPath></text>`;
+        }
         return `<text x="${s.x}" y="${s.y + s.fs}" font-size="${s.fs}" font-family="${esc(s.font || 'Inter, Helvetica, Arial, sans-serif')}" font-weight="${s.weight || 800}" letter-spacing="${s.ls || 0}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${s.axes ? ` font-family="'Illustrate Inter'" font-weight="${s.axes.wght}" style="font-variation-settings:'wght' ${s.axes.wght}, 'opsz' ${s.axes.opsz}"` : s.otf ? ` style="font-feature-settings:${Object.entries(s.otf).map(([t, on]) => `"${t}" ${on ? 1 : 0}`).join(', ')}"` : ''}>${esc(s.text)}</text>`;
     }
     return '';
@@ -2886,12 +2894,56 @@
     mutate(() => {
       const ids = texts.map(s => {
         activeOtf = s.otf || null; activeAxes = s.axes || null;
-        const nodes = joinParts(outlineParts(s.text, s.fs, s.ls, straightPlace(s.x, s.y + s.fs)));
+        const nodes = s.along ? alongOutline(s) : joinParts(outlineParts(s.text, s.fs, s.ls, straightPlace(s.x, s.y + s.fs)));
         return swapShape(s, outlineShape(s, nodes)).id;
       });
       selIds = ids; selId = ids[0];
     });
     message(`Created outlines for ${texts.length} text object${texts.length > 1 ? 's' : ''}`);
+  }
+
+  function shiftNodes(nodes, dx, dy) {
+    const sh = p => ({ x: p.x + dx, y: p.y + dy });
+    return nodes.map(n => ({ ...sh(n), sub: n.sub, in: n.in ? sh(n.in) : null, out: n.out ? sh(n.out) : null }));
+  }
+
+  function alongOutline(s) {
+    const item = toPaper({ type: 'path', nodes: shiftNodes(s.along.nodes, s.x, s.y), closed: s.along.closed });
+    if (!item) { message('Paper.js is still loading, try again'); return []; }
+    const len = item.length;
+    const nodes = joinParts(outlineParts(s.text, s.fs, s.ls, alongPlace(item, len), len));
+    item.remove();
+    return nodes;
+  }
+
+  function liveTextOnPath() {
+    const sel = selShapes();
+    const txt = sel.find(s => s.type === 'text');
+    const pth = sel.find(s => s.type === 'path' && s !== txt);
+    if (!txt || !pth) return message('Select one text object and one path (shift-click both)');
+    if (txt.along) return message('That text is already live on a path');
+    mutate(() => {
+      txt.along = { nodes: deepCopy(shiftNodes(pth.nodes, -txt.x, -txt.y)), closed: !!pth.closed };
+      shapes.splice(shapes.indexOf(pth), 1);
+      selIds = [txt.id]; selId = txt.id;
+    });
+    message('Text is live on the path: edit the words, or Release live text path to get the path back');
+  }
+
+  function releaseLiveTextPath() {
+    const txt = selShapes().find(s => s.type === 'text' && s.along);
+    if (!txt) return message('Select a text object that is live on a path');
+    mutate(() => {
+      const p = deepCopy(txt);
+      p.id = rid(); p.type = 'path';
+      p.nodes = shiftNodes(txt.along.nodes, txt.x, txt.y);
+      p.closed = txt.along.closed;
+      delete p.along; delete p.text; delete p.fs; delete p.font; delete p.weight; delete p.ls; delete p.axes; delete p.otf;
+      delete txt.along;
+      shapes.push(p);
+      selIds = [p.id]; selId = p.id;
+    });
+    message('Path restored; the text is back to plain text');
   }
 
   async function typeOnPath() {
@@ -3038,6 +3090,8 @@
       ['Variable font axes…', setVariableAxes],
       ['Glyph panel…', openGlyphs],
       ['Type on a path…', typeOnPath],
+      ['Live text on path', liveTextOnPath],
+      ['Release live text path', releaseLiveTextPath],
       ['Area type in shape', areaType],
       ['Toggle kerning', toggleKerning]
     ],
