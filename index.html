@@ -1872,15 +1872,13 @@
     download('illustrate-separations.pdf', new Blob([makePDF(pages)], { type: 'application/pdf' }));
     message(`Separations PDF: ${pages.length} page(s): C, M, Y, K${spots.length ? ' and ' + spots.length + ' spot plate(s)' : ''}. Process plates are approximate (split from RGB, not an ICC profile).`);
   }
-  function exportPDF(fileName = 'illustrate.pdf') {
+  function exportPDF() {
     const bleed = parseFloat(prompt('Bleed in document units (0 = none; 9 is about 3 mm). Crop marks, registration marks and a slug line are added when bleed is above 0:', '9'));
     if (!isFinite(bleed) || bleed < 0) return;
-    const isAi = fileName.endsWith('.ai');
-    const pdf = pdfDocument(bleed, isAi ? 'Illustrate AI (PDF-compatible)' : 'Illustrate');
-    download(fileName, new Blob([pdf], { type: 'application/pdf' }));
-    message((isAi ? 'AI file (PDF-compatible): ' : 'PDF: ') + artboards.length + ' page(s)' + (bleed > 0 ? ' with bleed, crop marks, registration marks and slug' : ''));
+    const pdf = pdfDocument(bleed, 'Illustrate');
+    download('illustrate.pdf', new Blob([pdf], { type: 'application/pdf' }));
+    message('PDF: ' + artboards.length + ' page(s)' + (bleed > 0 ? ' with bleed, crop marks, registration marks and slug' : ''));
   }
-  const exportAI = () => exportPDF('illustrate.ai');
 
   // ---------- layered PSD ----------
   // Writes an uncompressed RGBA PSD of the active artboard, one layer per document layer.
@@ -1912,23 +1910,36 @@
     const body = shapeList.filter(s => !s.isMask && !s.lpHidden).map(shapeMarkup).join('');
     return `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="${b.w}" height="${b.h}" viewBox="${b.x} ${b.y} ${b.w} ${b.h}"><defs>${defs.innerHTML}</defs>${body}</svg>`;
   }
+  // Illustrate blend mode name to the 4-character PSD blend key
+  const PSD_BLEND = { normal: 'norm', multiply: 'mul ', screen: 'scrn', overlay: 'over', darken: 'dark', lighten: 'lite',
+    'color-dodge': 'div ', 'color-burn': 'idiv', 'hard-light': 'hLit', 'soft-light': 'sLit', difference: 'diff',
+    exclusion: 'smud', hue: 'hue ', saturation: 'sat ', color: 'colr', luminosity: 'lum ' };
   function psdFile(W, H, layerList, composite) {
     const n = W * H;
     const planes = px => [0, 1, 2, 3].map(k => { const p = new Uint8Array(n); for (let i = 0; i < n; i++) p[i] = px[i * 4 + k]; return p; });
     const records = new Bin(), data = new Bin();
     const recs = layerList.map(L => planes(L.px));
+    const enc = new TextEncoder();
     layerList.forEach((L, idx) => {
-      const name = L.name.slice(0, 200);
+      const full = String(L.name || 'Layer').slice(0, 200);
+      const ascii = full.replace(/[^\x20-\x7e]/g, '?').slice(0, 255);
+      const units = [...full].reduce((t, ch) => t + (ch.codePointAt(0) > 0xffff ? 2 : 1), 0);
       records.u32(0); records.u32(0); records.u32(H); records.u32(W);
       records.u16(4);
       [-1, 0, 1, 2].forEach(id => { records.u16(id & 0xffff); records.u32(2 + n); });
-      records.str('8BIM'); records.str('norm'); records.u8(255, 0, 0, 0);
-      const nameBlock = 1 + name.length;
+      records.str('8BIM'); records.str(PSD_BLEND[L.blend] || 'norm');
+      records.u8(Math.round(Math.min(1, Math.max(0, L.opacity ?? 1)) * 255), 0, 0, 0);
+      const nameBlock = 1 + ascii.length;
       const namePadded = nameBlock + ((4 - nameBlock % 4) % 4);
-      records.u32(4 + 4 + namePadded);
+      const luniLen = 4 + 2 * units;                       // char count + UTF-16BE units
+      const extra = 4 + 4 + namePadded + 4 + 4 + 4 + luniLen; // mask, blend ranges, name, luni block header, data
+      records.u32(extra);
       records.u32(0); records.u32(0);
-      records.u8(name.length); records.str(name);
+      records.u8(ascii.length); records.str(ascii);
       for (let k = 0; k < namePadded - nameBlock; k++) records.u8(0);
+      records.str('8BIM'); records.str('luni'); records.u32(luniLen);
+      records.u32(units);
+      [...full].forEach(ch => { const c = ch.codePointAt(0); const pair = c > 0xffff ? [0xd800 + ((c - 0x10000) >> 10), 0xdc00 + ((c - 0x10000) & 0x3ff)] : [c]; pair.forEach(u => records.u16(u)); });
       [3, 0, 1, 2].forEach(k => { data.u16(0); data.bytes(recs[idx][k]); });   // channel order: alpha, R, G, B
     });
     const info = new Bin();
@@ -1953,10 +1964,24 @@
     if (!layerList.length) return message('No visible layers to export');
     try {
       const list = [];
+      const styled = s => (s.blend && s.blend !== 'normal') || (s.op ?? 1) < 1;
       for (const L of layerList) {
         const sh = shapes.filter(s => s.layer === L.id && !s.isMask && !s.lpHidden);
         if (!sh.length) continue;
-        list.push({ name: L.name, px: await rasterSvg(artboardSvg(b, sh), W, H) });
+        // Consecutive plain objects share one PSD layer; a styled object gets its own,
+        // so its blend mode and opacity stay editable in Photoshop
+        let run = [];
+        const flush = async () => {
+          if (!run.length) return;
+          list.push({ name: L.name, px: await rasterSvg(artboardSvg(b, run), W, H) });
+          run = [];
+        };
+        for (const s of sh) {
+          if (!styled(s)) { run.push(s); continue; }
+          await flush();
+          list.push({ name: `${L.name} · ${s.type}`, blend: s.blend || 'normal', opacity: s.op ?? 1, px: await rasterSvg(artboardSvg(b, [s]), W, H) });
+        }
+        await flush();
       }
       const composite = await rasterSvg(artboardSvg(b, visibleShapes()), W, H);
       download('illustrate.psd', new Blob([psdFile(W, H, list, composite)], { type: 'image/vnd.adobe.photoshop' }));
@@ -3274,7 +3299,6 @@
       ['Export EPS', exportEPS],
       ['Export DXF', exportDXF],
       ['Export TIFF', exportTIFF],
-      ['Export AI (PDF-compatible)…', exportAI],
       ['Export PSD (layers)…', exportPSD],
       ['Save as…', saveAs],
       ['Open…', openDialog],
