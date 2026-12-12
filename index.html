@@ -136,6 +136,7 @@
     <button data-tool="text" title="Text (T)">T</button>
     <button data-tool="shapebuilder" title="Shape Builder: drag across regions to merge, Alt-drag to delete, click to fill (M)">⊕</button>
     <button data-tool="width" title="Width tool: click a path to add a width point, drag to change it (Shift+W)">≋</button>
+    <button data-tool="mesh" title="Mesh gradient tool: click inside a mesh to add a colour point, click a point to recolour it, drag to move, Alt-click to delete (N)">▦</button>
     <button data-tool="bucket" title="Live Paint bucket: click a Live Paint region to fill it (K)">◍</button>
   </nav>
 
@@ -328,7 +329,7 @@
   const $ = id => document.getElementById(id);
 
   // ---------- document state ----------
-  let shapes = [], layers = [], artboards = [], docGuides = [];
+  let shapes = [], layers = [], artboards = [], docGuides = [], styles = [];
   let activeLayer = null, activeBoard = null;
   let selId = null, selIds = [];
   let tool = 'select', zoom = 1;
@@ -342,14 +343,14 @@
   const rid = () => 'k' + Math.random().toString(36).slice(2, 9);
   const esc = t => String(t).replace(/[&<>"']/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[c]));
   const find = id => shapes.find(s => s.id === id);
-  const snap = () => JSON.stringify({ shapes, layers, artboards, docGuides });
+  const snap = () => JSON.stringify({ shapes, layers, artboards, docGuides, styles });
   const clone = o => JSON.parse(JSON.stringify(o));
   const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
 
   function defaultDoc() {
     layers = [{ id: 'L1', name: 'Layer 1', visible: true, locked: false }];
     artboards = [{ id: 'A1', name: 'Artboard 1', x: 0, y: 0, w: 1000, h: 700 }];
-    docGuides = [];
+    docGuides = []; styles = [];
     activeLayer = 'L1'; activeBoard = 'A1';
     shapes = [];
   }
@@ -495,7 +496,7 @@
   }
 
   function shapeMarkup(s) {
-    const fv = s.grad ? `url(#g${s.id})` : s.fill;
+    const fv = s.mesh && s.mesh.length ? `url(#mf${s.id})` : s.grad ? `url(#g${s.id})` : s.fill;
     const stroke = s.stroke, sw = s.sw || 0;
     let face;
     if (s.type === 'path' && s.widths && s.widths.length) {
@@ -550,7 +551,7 @@
     // paths have no stored box: keep x/y/w/h in step with their anchors so the panel shows real values
     shapes.forEach(s => { if (s.type === 'path') { const b = bbox(s); Object.assign(s, { x: b.x, y: b.y, w: b.w, h: b.h }); } });
     const masks = shapes.filter(s => s.isMask);
-    defs.innerHTML = shapes.map(filtersFor).join('') + masks.map(clipPathFor).join('');
+    defs.innerHTML = shapes.map(filtersFor).join('') + masks.map(clipPathFor).join('') + shapes.map(meshPattern).join('');
     boardsG.innerHTML = artboards.map(b =>
       `<rect x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}" fill="#ffffff" data-artboard="${b.id}"/>` +
       `<text x="${b.x}" y="${b.y - 10}" font-size="14" font-family="Inter, Arial, sans-serif" fill="#9aa0ad" data-artboard="${b.id}" style="cursor:pointer">${esc(b.name)}</text>`
@@ -616,6 +617,10 @@
     guides.forEach(g => h += `<line x1="${g.x1}" y1="${g.y1}" x2="${g.x2}" y2="${g.y2}" stroke="#ff3d7f" stroke-width="${1 / z}" pointer-events="none"/>`);
     const ab = artboards.find(b => b.id === activeBoard);
     if (ab) h += `<rect x="${ab.x}" y="${ab.y}" width="${ab.w}" height="${ab.h}" fill="none" stroke="#00abfe" stroke-width="${2 / z}" pointer-events="none"/>`;
+    if (tool === 'mesh') selShapes().filter(s => s.mesh).forEach(s => s.mesh.forEach(q => {
+      const pt = meshPt(s, q);
+      h += `<circle cx="${pt.x}" cy="${pt.y}" r="${6 / z}" fill="${q.c}" stroke="#ffffff" stroke-width="${1.5 / z}" pointer-events="none"/>`;
+    }));
     ui.innerHTML = h;
   }
 
@@ -742,7 +747,7 @@
   }
 
   function save() {
-    try { localStorage.setItem('illustrate-doc-v2', JSON.stringify({ shapes, layers, artboards, docGuides })); } catch (e) {}
+    try { localStorage.setItem('illustrate-doc-v2', JSON.stringify({ shapes, layers, artboards, docGuides, styles })); } catch (e) {}
   }
 
   function refresh() {
@@ -767,7 +772,7 @@
 
   function restore(str) {
     const d = JSON.parse(str);
-    shapes = d.shapes; layers = d.layers; artboards = d.artboards; docGuides = d.docGuides || [];
+    shapes = d.shapes; layers = d.layers; artboards = d.artboards; docGuides = d.docGuides || []; styles = d.styles || [];
     refresh();
   }
   function undo() { if (!undoStack.length) return; redoStack.push(snap()); restore(undoStack.pop()); }
@@ -812,6 +817,213 @@
     if (bestX) { dx += bestX.d; guides.push({ x1: bestX.at, y1: gy0 - 2000, x2: bestX.at, y2: gy1 + 2000 }); }
     if (bestY) { dy += bestY.d; guides.push({ x1: gx0 - 2000, y1: bestY.at, x2: gx1 + 2000, y2: bestY.at }); }
     return { dx, dy };
+  }
+
+  // ---------- styles (character and paragraph) ----------
+  // A style holds the text settings for a text object. Text objects linked to a style
+  // follow it when the style is edited. Outlines are no longer text, so they stay as they are.
+  const styleById = id => styles.find(x => x.id === id);
+  function styleNamed(name) { return styles.find(x => x.name === (name || '').trim()); }
+  function newStyle() {
+    const txt = textSel();
+    if (!txt.length) return message('Select a text object to base the style on');
+    const name = prompt('Name for the new style:', 'Style ' + (styles.length + 1));
+    if (!name || !name.trim()) return;
+    const st = { id: rid(), name: name.trim(), fs: txt[0].fs, ls: txt[0].ls || 0, weight: txt[0].weight, fill: txt[0].fill, lead: 1.2 };
+    mutate(() => {
+      styles = [...styles, st];
+      txt.forEach(s => { s.styleId = st.id; });
+    });
+    message(`Created style “${st.name}” from the selected text`);
+  }
+  function applyStyle() {
+    const txt = textSel();
+    if (!txt.length) return message('Select text objects first');
+    if (!styles.length) return message('No styles yet. Use Type › New style from selection');
+    const name = prompt('Apply which style?\n' + styles.map(x => x.name).join('\n'), styles[0].name);
+    const st = styleNamed(name);
+    if (!st) return message('No style with that name');
+    mutate(() => txt.forEach(s => { Object.assign(s, { fs: st.fs, ls: st.ls, weight: st.weight, fill: st.fill }); s.styleId = st.id; }));
+    message(`Applied “${st.name}”`);
+  }
+  function editStyle() {
+    if (!styles.length) return message('No styles yet. Use Type › New style from selection');
+    const name = prompt('Edit which style?\n' + styles.map(x => x.name).join('\n'), styles[0].name);
+    const st = styleNamed(name);
+    if (!st) return message('No style with that name');
+    const fs = parseFloat(prompt('Font size:', st.fs)), ls = parseFloat(prompt('Tracking (letter spacing):', st.ls));
+    const lead = parseFloat(prompt('Leading (line height as a multiple of font size):', st.lead));
+    if (![fs, ls, lead].every(isFinite) || fs <= 0 || lead <= 0) return message('Style not changed: enter numbers');
+    const fill = (document.querySelector('#ctrl input[data-p="fill"]') || {}).value || st.fill;
+    mutate(() => {
+      Object.assign(st, { fs, ls, lead, fill });
+      shapes.forEach(s => { if (s.styleId === st.id) Object.assign(s, { fs: st.fs, ls: st.ls, weight: st.weight, fill: st.fill }); });
+    });
+    message(`Updated “${st.name}” and every text object that uses it`);
+  }
+
+  // ---------- geometry helpers for warps and corners ----------
+  // node list of any shape; rect/ellipse/polygon go through Paper.js
+  const nodesOf = s => (s.type === 'path' ? s.nodes : joinParts(docParts(s)));
+  function setNodes(s, nodes) {
+    const closed = s.type === 'path' ? !!s.closed : true;
+    s.type = 'path'; s.nodes = nodes; s.closed = closed;
+  }
+  function mapNodes(nodes, fn) {
+    return nodes.map(n => { const p = fn(n); return { ...n, x: p.x, y: p.y, in: n.in ? fn(n.in) : null, out: n.out ? fn(n.out) : null }; });
+  }
+  function filletNodes(nodes, r) {
+    const N = nodes.length, out = [];
+    for (let i = 0; i < N; i++) {
+      const p = nodes[i], a = nodes[(i - 1 + N) % N], b = nodes[(i + 1) % N];
+      if (p.in || p.out) { out.push(p); continue; }        // curves are left alone
+      const la = dist(p, a), lb = dist(p, b);
+      if (!la || !lb) { out.push(p); continue; }
+      const t = Math.min(r, la / 2, lb / 2);
+      const p1 = { x: p.x + (a.x - p.x) * t / la, y: p.y + (a.y - p.y) * t / la };
+      const p2 = { x: p.x + (b.x - p.x) * t / lb, y: p.y + (b.y - p.y) * t / lb };
+      out.push({ ...p1, in: null, out: { x: p1.x + (p.x - p1.x) * 0.55, y: p1.y + (p.y - p1.y) * 0.55 } });
+      out.push({ ...p2, in: { x: p2.x + (p.x - p2.x) * 0.55, y: p2.y + (p.y - p2.y) * 0.55 }, out: null });
+    }
+    return out;
+  }
+  function roundCorners() {
+    const r = parseFloat(prompt('Corner radius (document units):', '12'));
+    if (!(r > 0)) return;
+    const sel = selShapes().filter(s => ['rect', 'polygon', 'path'].includes(s.type));
+    if (!sel.length) return message('Select rectangles, polygons or closed paths');
+    const todo = sel.filter(s => s.type === 'rect' || (s.closed && !nodesOf(s).some((n, i) => i && n.sub)));
+    if (!todo.length) return message('Round corners works on single closed shapes');
+    mutate(() => todo.forEach(s => {
+      if (s.type === 'rect') s.rx = r;
+      else setNodes(s, filletNodes(nodesOf(s), r));
+    }));
+    message(`Rounded corners by ${r}`);
+  }
+  // Warps: each point moves relative to the shape's centre (twirl, bulge) or sideways (wave)
+  function warpPoint(kind, a, b, q) {
+    const cx = b.x + b.w / 2, cy = b.y + b.h / 2, R = Math.max(b.w, b.h) / 2 || 1;
+    const dx = q.x - cx, dy = q.y - cy, r = Math.hypot(dx, dy) / R;
+    if (kind === 'twirl') {
+      const ang = a * Math.PI / 180 * Math.max(0, 1 - r), c = Math.cos(ang), s = Math.sin(ang);
+      return { x: cx + dx * c - dy * s, y: cy + dx * s + dy * c };
+    }
+    if (kind === 'bulge') { const k = r < 1 ? 1 + a * (1 - r) : 1; return { x: cx + dx * k, y: cy + dy * k }; }
+    return { x: q.x, y: q.y + a * Math.sin((q.x - b.x) / Math.max(1, b.w) * Math.PI * 2) };
+  }
+  function warpShapes() {
+    const kind = (prompt('Warp type: twirl, bulge (negative = pinch) or wave', 'twirl') || '').trim().toLowerCase();
+    if (!['twirl', 'bulge', 'wave'].includes(kind)) return message('Unknown warp type');
+    const hint = { twirl: 'degrees', bulge: '-1 to 1', wave: 'height in document units' }[kind];
+    const a = parseFloat(prompt(`Amount (${hint}):`, { twirl: '90', bulge: '0.5', wave: '30' }[kind]));
+    if (!isFinite(a)) return;
+    const sel = selShapes().filter(s => ['rect', 'ellipse', 'polygon', 'path'].includes(s.type));
+    if (!sel.length) return message('Select shapes to warp');
+    mutate(() => sel.forEach(s => { const b = bbox(s); setNodes(s, mapNodes(nodesOf(s), q => warpPoint(kind, a, b, q))); }));
+    message(`${kind} applied`);
+  }
+  // Envelope: the top shape's four corners (or its bounding box) become the frame the others are warped into
+  function envelopeDistort() {
+    const sel = selShapes().filter(s => ['rect', 'ellipse', 'polygon', 'path'].includes(s.type));
+    if (sel.length < 2) return message('Select the objects to distort, then shift-click the top shape to use as the envelope');
+    const ordered = [...sel].sort((a, b) => shapes.indexOf(a) - shapes.indexOf(b));
+    const top = ordered[ordered.length - 1], tn = nodesOf(top);
+    let C;
+    if (tn.length === 4) C = tn.map(n => ({ x: n.x, y: n.y }));
+    else { const e = bbox(top); C = [{ x: e.x, y: e.y }, { x: e.x + e.w, y: e.y }, { x: e.x + e.w, y: e.y + e.h }, { x: e.x, y: e.y + e.h }]; }
+    mutate(() => ordered.slice(0, -1).forEach(s => {
+      const b = bbox(s);
+      const f = q => {
+        const u = (q.x - b.x) / (b.w || 1), v = (q.y - b.y) / (b.h || 1);
+        return {
+          x: (1 - v) * ((1 - u) * C[0].x + u * C[1].x) + v * ((1 - u) * C[3].x + u * C[2].x),
+          y: (1 - v) * ((1 - u) * C[0].y + u * C[1].y) + v * ((1 - u) * C[3].y + u * C[2].y)
+        };
+      };
+      setNodes(s, mapNodes(nodesOf(s), f));
+    }));
+    message('Envelope applied to ' + (ordered.length - 1) + ' object(s)');
+  }
+
+  // ---------- mesh gradients ----------
+  // A mesh is a set of coloured points stored as fractions of the shape's box (u, v),
+  // so it follows the shape when it moves or resizes. Colour fills the gap between points
+  // by inverse-distance weighting, drawn into a small image used as the shape's fill.
+  const meshCache = new Map();
+  function meshPattern(s) {
+    const b = bbox(s);
+    if (!s.mesh || !s.mesh.length || b.w < 1 || b.h < 1) return '';
+    const key = JSON.stringify([s.mesh, Math.round(b.w), Math.round(b.h)]);
+    let url = meshCache.get(key);
+    if (!url) {
+      const cw = 64, ch = Math.max(2, Math.min(128, Math.round(64 * b.h / b.w)));
+      const cv = document.createElement('canvas'); cv.width = cw; cv.height = ch;
+      const cx = cv.getContext('2d'), img = cx.createImageData(cw, ch), data = img.data;
+      const cols = s.mesh.map(q => rgbOf(q.c).map(c => c * 255));
+      for (let j = 0; j < ch; j++) for (let i = 0; i < cw; i++) {
+        const u = (i + 0.5) / cw, v = (j + 0.5) / ch;
+        let r = 0, g = 0, bl = 0, wsum = 0;
+        s.mesh.forEach((q, k) => {
+          const dx = (u - q.u) * b.w, dy = (v - q.v) * b.h, w = 1 / (dx * dx + dy * dy + 1);
+          wsum += w; r += cols[k][0] * w; g += cols[k][1] * w; bl += cols[k][2] * w;
+        });
+        const o = (j * cw + i) * 4;
+        data[o] = r / wsum; data[o + 1] = g / wsum; data[o + 2] = bl / wsum; data[o + 3] = 255;
+      }
+      cx.putImageData(img, 0, 0);
+      url = cv.toDataURL('image/png');
+      if (meshCache.size > 300) meshCache.clear();
+      meshCache.set(key, url);
+    }
+    return `<pattern id="mf${s.id}" patternUnits="userSpaceOnUse" x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}"><image href="${url}" x="0" y="0" width="${b.w}" height="${b.h}" preserveAspectRatio="none"/></pattern>`;
+  }
+  const meshPt = (s, q) => { const b = bbox(s); return { x: b.x + q.u * b.w, y: b.y + q.v * b.h }; };
+  const currentFill = () => (document.querySelector('#ctrl input[data-p="fill"]') || {}).value || '#4f8cff';
+  function makeMesh() {
+    const sel = selShapes().filter(s => ['rect', 'ellipse', 'polygon', 'path'].includes(s.type));
+    if (!sel.length) return message('Select closed shapes first');
+    mutate(() => sel.forEach(s => {
+      const mix = rgbOf(s.fill).map((c, i) => (c + rgbOf(s.fill2)[i]) / 2);
+      const hex = a => '#' + a.map(c => Math.round(c * 255).toString(16).padStart(2, '0')).join('');
+      s.mesh = [
+        { u: 0, v: 0, c: s.fill }, { u: 1, v: 0, c: s.fill2 }, { u: 1, v: 1, c: s.fill }, { u: 0, v: 1, c: s.fill2 },
+        { u: 0.5, v: 0.5, c: hex(mix) }
+      ];
+    }));
+    message('Mesh gradient made. Use the mesh tool (N) to add, move or recolour points');
+  }
+  function removeMesh() {
+    const sel = selShapes().filter(s => s.mesh);
+    if (!sel.length) return message('Select a shape with a mesh gradient');
+    mutate(() => sel.forEach(s => { delete s.mesh; }));
+  }
+  function meshDown(e, p) {
+    const g = e.target.closest && e.target.closest('[data-id]');
+    const s = (g && find(g.dataset.id)) || selShapes().find(x => x.mesh);
+    if (!s || !s.mesh) return message('Select a shape with a mesh gradient (Object › Make mesh gradient) first');
+    const tol = 9 / zoom;
+    const idx = s.mesh.reduce((best, q, i) => {
+      const d = dist(p, meshPt(s, q));
+      return d < tol && (best < 0 || d < dist(p, meshPt(s, s.mesh[best]))) ? i : best;
+    }, -1);
+    if (e.altKey) {
+      if (idx < 0) return;
+      if (s.mesh.length <= 2) return message('A mesh needs at least two points');
+      mutate(() => s.mesh.splice(idx, 1));
+      return;
+    }
+    if (idx >= 0) { drag = { mode: 'mpt', s, idx, moved: false, before: snap() }; return; }
+    const b = bbox(s);
+    if (p.x < b.x || p.x > b.x + b.w || p.y < b.y || p.y > b.y + b.h) return message('Click inside the shape to add a colour point');
+    mutate(() => s.mesh.push({ u: (p.x - b.x) / b.w, v: (p.y - b.y) / b.h, c: currentFill() }));
+    message('Colour point added');
+  }
+  function meshMove(p) {
+    const b = bbox(drag.s);
+    drag.s.mesh[drag.idx].u = (p.x - b.x) / b.w;
+    drag.s.mesh[drag.idx].v = (p.y - b.y) / b.h;
+    drag.moved = true;
+    refresh();
   }
 
   // ---------- rulers and guides ----------
@@ -1035,6 +1247,7 @@
 
     if (tool === 'shapebuilder') { sbDown(e, p, before); return; }
     if (tool === 'width') { widthDown(e, p, before); return; }
+    if (tool === 'mesh') { meshDown(e, p); return; }
     if (tool === 'bucket') {
       const g = e.target.closest && e.target.closest('[data-id]');
       const s = g && find(g.dataset.id);
@@ -1085,6 +1298,7 @@
   svg.addEventListener('pointermove', e => {
     const p = toSvg(e);
     if (tool === 'width' && drag && drag.mode === 'wpt') { widthMove(p); return; }
+    if (tool === 'mesh' && drag && drag.mode === 'mpt') { meshMove(p); return; }
     if (tool === 'bucket') {
       const g = e.target.closest && e.target.closest('[data-id]');
       const s = g && find(g.dataset.id);
@@ -1155,6 +1369,11 @@
     const d = drag; drag = null;
     if (d.mode === 'sb') { sbFinish(d); return; }
     if (d.mode === 'wpt') { commit(d.before); return; }
+    if (d.mode === 'mpt') {
+      if (d.moved) { commit(d.before); return; }
+      mutate(() => { d.s.mesh[d.idx].c = currentFill(); });
+      return;
+    }
     guides = [];
     if (d.mode === 'pen') {
       const n = d.n;
@@ -1621,7 +1840,7 @@
     const frame = sel.find(s => s !== txt && (s.type !== 'path' || s.closed));
     if (!txt || !frame) return message('Select a text object and a closed shape (shift-click both)');
     const b = bbox(frame);
-    const lh = txt.fs * 1.2;
+    const lh = txt.fs * ((styleById(txt.styleId) || {}).lead || 1.2);
     const lines = wrapLines(txt.text, txt.fs, txt.ls, b.w);
     let parts = [], placed = 0;
     lines.forEach((ln, k) => {
@@ -1672,6 +1891,9 @@
       ['Select all', selectAll]
     ],
     Object: [
+      ['Round corners…', roundCorners],
+      ['Make mesh gradient', makeMesh],
+      ['Remove mesh gradient', removeMesh],
       ['Bring to front', clickBtn('btn-front')],
       ['Send to back', clickBtn('btn-back')],
       ['Make clipping mask', clickBtn('btn-clip')],
@@ -1690,6 +1912,9 @@
     ],
     Type: [
       ['Text tool', () => setTool('text')],
+      ['New style from selection…', newStyle],
+      ['Apply style…', applyStyle],
+      ['Edit style…', editStyle],
       ['Create outlines', createOutlines],
       ['Type on a path…', typeOnPath],
       ['Area type in shape', areaType],
@@ -1702,6 +1927,8 @@
       ['Lasso tool', () => setTool('lasso')]
     ],
     Effect: [
+      ['Warp…', warpShapes],
+      ['Envelope distort (top shape)', envelopeDistort],
       ['Pathfinder: Unite', clickBtn('pf-unite')],
       ['Pathfinder: Minus front', clickBtn('pf-minus')],
       ['Pathfinder: Intersect', clickBtn('pf-intersect')],
@@ -1786,7 +2013,7 @@
     if (mod && e.altKey && e.code === 'KeyR') { e.preventDefault(); toggleRulers(); return; }
     if (mod && e.code === 'Digit7') { e.preventDefault(); e.altKey ? releaseClip() : makeClip(); return; }
     if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); deleteSel(); return; }
-    const tools = { v: 'select', a: 'direct', w: 'wand', q: 'lasso', r: 'rect', e: 'ellipse', g: 'polygon', l: 'line', p: 'pen', b: 'brush', t: 'text', m: 'shapebuilder', k: 'bucket' };
+    const tools = { v: 'select', a: 'direct', w: 'wand', q: 'lasso', r: 'rect', e: 'ellipse', g: 'polygon', l: 'line', p: 'pen', b: 'brush', t: 'text', m: 'shapebuilder', k: 'bucket', n: 'mesh' };
     if (!mod && e.shiftKey && k === 'w') { setTool('width'); return; }
     if (!mod && tools[k]) { setTool(tools[k]); return; }
     const arrows = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
@@ -2584,7 +2811,7 @@
 
   // ----- Projects: saved as files in ./projects by server.js -----
   let projectName = null, savedDoc = '';
-  const docStr = () => JSON.stringify({ shapes, layers, artboards, docGuides });
+  const docStr = () => JSON.stringify({ shapes, layers, artboards, docGuides, styles });
   function setDocName() {
     const dirty = docStr() !== savedDoc ? ' •' : '';
     $('doc-name').textContent = (projectName || 'Untitled-1') + dirty;
@@ -2617,7 +2844,7 @@
     name = name || projectName;
     if (!name) return saveAs();
     try {
-      await api('PUT', name, encodeProject({ shapes, layers, artboards, docGuides }));
+      await api('PUT', name, encodeProject({ shapes, layers, artboards, docGuides, styles }));
       projectName = name; savedDoc = docStr();
       localStorage.setItem('illustrate-last', name);
       setDocName(); message('Saved "' + name + '"');
@@ -2633,7 +2860,7 @@
   async function openProject(name) {
     try {
       const d = decodeProject(await api('GET', name));
-      shapes = d.shapes; layers = d.layers || []; artboards = d.artboards || []; docGuides = d.docGuides || [];
+      shapes = d.shapes; layers = d.layers || []; artboards = d.artboards || []; docGuides = d.docGuides || []; styles = d.styles || [];
       undoStack = []; redoStack = []; selIds = []; selId = null;
       projectName = name;
       localStorage.setItem('illustrate-last', name);
@@ -2685,7 +2912,7 @@
     defaultDoc();
     try {
       const v2 = JSON.parse(localStorage.getItem('illustrate-doc-v2') || 'null');
-      if (v2 && Array.isArray(v2.shapes)) { shapes = v2.shapes; layers = v2.layers || []; artboards = v2.artboards || []; docGuides = v2.docGuides || []; ensureDoc(); return; }
+      if (v2 && Array.isArray(v2.shapes)) { shapes = v2.shapes; layers = v2.layers || []; artboards = v2.artboards || []; docGuides = v2.docGuides || []; styles = v2.styles || []; ensureDoc(); return; }
       const v1 = JSON.parse(localStorage.getItem('illustrate-doc-v1') || 'null');
       if (Array.isArray(v1)) { shapes = v1; ensureDoc(); return; }
     } catch (e) {}
