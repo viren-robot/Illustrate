@@ -1648,6 +1648,31 @@
     mutate(() => { if (sw.spot) delete sw.spot; else sw.spot = true; });
     message(sw.spot ? `“${sw.name}” is a spot colour: it gets its own plate in separations` : `“${sw.name}” is process colour again`);
   }
+  // Imports a spot colour library from a CSV file you supply: one colour per line as
+  // name,hex (for example "Brand Red,#e4002b"). No library data is included with the editor.
+  function importSpotLibrary() {
+    const input = document.createElement('input');
+    input.type = 'file'; input.accept = '.csv,.txt';
+    input.onchange = async () => {
+      const file = input.files[0];
+      if (!file) return;
+      const lib = file.name.replace(/\.[^.]+$/, '');
+      const made = [];
+      let skipped = 0;
+      (await file.text()).split(/\r?\n/).map(l => l.trim()).filter(Boolean).forEach(line => {
+        const cells = line.split(',').map(c => c.trim().replace(/^"|"$/g, ''));
+        if (/^name$/i.test(cells[0] || '')) return;
+        const name = cells[0] || '', hex = cells[1] || '';
+        if (!name || !/^#?[0-9a-f]{6}$/i.test(hex)) { skipped++; return; }
+        const label = swatchNamed(name) ? `${name} (${lib})` : name;
+        if (swatchNamed(label) || made.some(x => x.name === label)) { skipped++; return; }
+        made.push({ id: rid(), name: label, c: hex.startsWith('#') ? hex.toLowerCase() : '#' + hex.toLowerCase(), spot: true });
+      });
+      if (made.length) mutate(() => { swatches = [...swatches, ...made]; });
+      message(`Imported ${made.length} spot colour(s) from “${lib}”${skipped ? `; skipped ${skipped} line(s) that were not “name,#hex”` : ''}`);
+    };
+    input.click();
+  }
   function editSwatch() {
     if (!swatches.length) return message('No swatches yet');
     const name = prompt('Edit which swatch?\n' + swatches.map(x => x.name).join('\n'), swatches[0].name);
@@ -3243,6 +3268,7 @@
       ['Export PDF (all artboards)…', exportPDF],
       ['Export separations PDF (C, M, Y, K)…', exportSeparations],
       ['Load CMYK profile (ICC)…', loadCmykProfile],
+      ['Import spot colour library (CSV)…', importSpotLibrary],
       ['Export CMYK PDF…', exportCmykPdf],
       ['Export EPS', exportEPS],
       ['Export DXF', exportDXF],
