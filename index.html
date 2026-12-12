@@ -3645,6 +3645,7 @@
       db.close();
       if (!rec || !await cmsReady()) return;
       setCmykProfile(new Uint8Array(rec.bytes), rec.name);
+      refresh(); // redraw so soft proof uses the restored profile
       message(`CMYK profile “${rec.name}” restored`);
     } catch (e) { console.warn('CMYK profile not restored', e); }
   }
