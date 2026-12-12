@@ -465,6 +465,7 @@
     return pts;
   }
   function bbox(s, dx = 0, dy = 0) {
+    if (s.type === 'text' && s.area) return { x: s.x + dx, y: s.y + dy, w: s.area.w, h: s.area.h };
     if (s.type === 'text' && s.along) {
       const xs = s.along.nodes.map(n => n.x + s.x + dx), ys = s.along.nodes.map(n => n.y + s.y + dy);
       const x0 = Math.min(...xs), y0 = Math.min(...ys) - s.fs;
@@ -511,6 +512,7 @@
         if (s.along) {
           return `<path id="tp${s.id}" d="${nodesToD(shiftNodes(s.along.nodes, s.x, s.y), s.along.closed)}" fill="none" stroke="none"/><text font-size="${s.fs}" font-family="${esc(s.font || 'Inter, Helvetica, Arial, sans-serif')}" font-weight="${s.weight || 800}" letter-spacing="${s.ls || 0}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"><textPath href="#tp${s.id}">${esc(s.text)}</textPath></text>`;
         }
+        if (s.area) return areaMarkup(s, fill, stroke, sw);
         return `<text x="${s.x}" y="${s.y + s.fs}" font-size="${s.fs}" font-family="${esc(s.font || 'Inter, Helvetica, Arial, sans-serif')}" font-weight="${s.weight || 800}" letter-spacing="${s.ls || 0}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${s.axes ? ` font-family="'Illustrate Inter'" font-weight="${s.axes.wght}" style="font-variation-settings:'wght' ${s.axes.wght}, 'opsz' ${s.axes.opsz}"` : s.otf ? ` style="font-feature-settings:${Object.entries(s.otf).map(([t, on]) => `"${t}" ${on ? 1 : 0}`).join(', ')}"` : ''}>${esc(s.text)}</text>`;
     }
     return '';
@@ -2894,12 +2896,62 @@
     mutate(() => {
       const ids = texts.map(s => {
         activeOtf = s.otf || null; activeAxes = s.axes || null;
-        const nodes = s.along ? alongOutline(s) : joinParts(outlineParts(s.text, s.fs, s.ls, straightPlace(s.x, s.y + s.fs)));
+        const nodes = s.along ? alongOutline(s) : s.area ? areaOutline(s) : joinParts(outlineParts(s.text, s.fs, s.ls, straightPlace(s.x, s.y + s.fs)));
         return swapShape(s, outlineShape(s, nodes)).id;
       });
       selIds = ids; selId = ids[0];
     });
     message(`Created outlines for ${texts.length} text object${texts.length > 1 ? 's' : ''}`);
+  }
+
+  function areaLines(s) {
+    if (!FONT && !HB) { needFont().then(() => refresh()); return [s.text]; }
+    const lh = s.fs * ((styleById(s.styleId) || {}).lead || 1.2);
+    const lines = wrapLines(s.text, s.fs, s.ls, s.area.w);
+    return lines.map((text, k) => ({ text, base: s.fs + k * lh })).filter(l => l.base <= s.area.h);
+  }
+
+  function areaMarkup(s, fill, stroke, sw) {
+    const font = esc(s.font || 'Inter, Helvetica, Arial, sans-serif');
+    return areaLines(s).map(l => `<text x="${s.x}" y="${s.y + l.base}" font-size="${s.fs}" font-family="${font}" font-weight="${s.weight || 800}" letter-spacing="${s.ls || 0}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}">${esc(l.text)}</text>`).join('');
+  }
+
+  function areaOutline(s) {
+    const parts = [];
+    areaLines(s).forEach(l => outlineParts(l.text, s.fs, s.ls, straightPlace(s.x, s.y + l.base)).forEach(p => parts.push(p)));
+    return joinParts(parts);
+  }
+
+  function liveAreaType() {
+    const sel = selShapes();
+    const txt = sel.find(s => s.type === 'text');
+    const frame = sel.find(s => s !== txt && (s.type !== 'path' || s.closed));
+    if (!txt || !frame) return message('Select a text object and a closed shape (shift-click both)');
+    if (txt.along || txt.area) return message('That text is already live in a path or area');
+    const b = bbox(frame);
+    mutate(() => {
+      txt.x = b.x; txt.y = b.y;
+      txt.area = { w: b.w, h: b.h };
+      shapes.splice(shapes.indexOf(frame), 1);
+      selIds = [txt.id]; selId = txt.id;
+    });
+    message('Text is live inside the frame: it re-wraps when you edit it or resize the frame');
+  }
+
+  function releaseLiveAreaType() {
+    const txt = selShapes().find(s => s.type === 'text' && s.area);
+    if (!txt) return message('Select a text object that is live in an area');
+    mutate(() => {
+      const { x, y, w, h } = { x: txt.x, y: txt.y, ...txt.area };
+      const frame = { ...deepCopy(txt), id: rid(), type: 'path', closed: true, nodes: [
+        { x, y, in: null, out: null }, { x: x + w, y, in: null, out: null },
+        { x: x + w, y: y + h, in: null, out: null }, { x, y: y + h, in: null, out: null }] };
+      delete frame.area; delete frame.text; delete frame.fs; delete frame.font; delete frame.weight; delete frame.ls; delete frame.axes; delete frame.otf;
+      delete txt.area;
+      shapes.push(frame);
+      selIds = [frame.id]; selId = frame.id;
+    });
+    message('Frame restored as a rectangle; the text is back to plain text');
   }
 
   function shiftNodes(nodes, dx, dy) {
@@ -3092,6 +3144,8 @@
       ['Type on a path…', typeOnPath],
       ['Live text on path', liveTextOnPath],
       ['Release live text path', releaseLiveTextPath],
+      ['Live area type', liveAreaType],
+      ['Release live area type', releaseLiveAreaType],
       ['Area type in shape', areaType],
       ['Toggle kerning', toggleKerning]
     ],
