@@ -589,7 +589,7 @@
       `<rect x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}" fill="#ffffff" data-artboard="${b.id}"/>` +
       `<text x="${b.x}" y="${b.y - 10}" font-size="14" font-family="Inter, Arial, sans-serif" fill="#9aa0ad" data-artboard="${b.id}" style="cursor:pointer">${esc(b.name)}</text>`
     ).join('');
-    content.innerHTML = shapes.filter(s => !s.isMask && !s.lpHidden && layerOf(s).visible && (!isolateSet || isolateSet.has(s.id))).map(shapeMarkup).join('');
+    content.innerHTML = contentMarkup(shapes.filter(s => !s.isMask && !s.lpHidden && layerOf(s).visible && (!isolateSet || isolateSet.has(s.id))));
     setViewBox();
   }
 
@@ -1130,6 +1130,77 @@
     pp.remove();
     mutate(() => { shapes = [...shapes, ...made]; selIds = made.map(s => s.id); selId = selIds[0] || null; });
     message(`Pattern brush: ${made.length} repeat(s) along the path`);
+  }
+
+  // ---------- groups with transparency ----------
+  // A group keeps its members together in the layer order. Group opacity and blend mode apply to
+  // the group as one unit (its members are composited first), stored on each member as tg.
+  function groupSelection() {
+    const sel = selShapes().filter(s => !s.isMask);
+    if (sel.length < 2) return message('Select two or more objects to group');
+    const gid = rid();
+    mutate(() => {
+      const members = shapes.filter(s => sel.some(x => x.id === s.id));
+      const top = members[members.length - 1];
+      members.forEach(m => { m.tg = { id: gid, op: 1, blend: 'normal' }; });
+      const list = [];
+      shapes.forEach(s => {
+        if (s === top) list.push(...members);
+        else if (!members.includes(s)) list.push(s);
+      });
+      shapes = list;
+      selIds = members.map(m => m.id); selId = selIds[0];
+    });
+    message(`Grouped ${sel.length} object(s). Group opacity and blend mode apply to the group as a whole`);
+  }
+  function ungroupSelection() {
+    const gids = new Set(selShapes().filter(s => s.tg).map(s => s.tg.id));
+    if (!gids.size) return message('Select a group first');
+    mutate(() => shapes.forEach(s => { if (s.tg && gids.has(s.tg.id)) delete s.tg; }));
+    message('Ungrouped');
+  }
+  function selectGroup() {
+    const gids = new Set(selShapes().filter(s => s.tg).map(s => s.tg.id));
+    if (!gids.size) return message('Select an object in a group first');
+    const ids = shapes.filter(s => s.tg && gids.has(s.tg.id)).map(s => s.id);
+    selIds = ids; selId = ids[0]; refresh();
+    message(`Selected the group (${ids.length} objects)`);
+  }
+  function setGroupProp(key, value) {
+    const gids = new Set(selShapes().filter(s => s.tg).map(s => s.tg.id));
+    if (!gids.size) return message('Select an object in a group first');
+    mutate(() => shapes.forEach(s => { if (s.tg && gids.has(s.tg.id)) s.tg[key] = value; }));
+  }
+  function groupOpacity() {
+    const cur = selShapes().find(s => s.tg);
+    if (!cur) return message('Select an object in a group first');
+    const v = parseFloat(prompt('Group opacity (0 to 100):', String(Math.round((cur.tg.op ?? 1) * 100))));
+    if (isNaN(v)) return;
+    setGroupProp('op', Math.max(0, Math.min(100, v)) / 100);
+    message(`Group opacity ${Math.max(0, Math.min(100, v))}%`);
+  }
+  function groupBlend() {
+    const cur = selShapes().find(s => s.tg);
+    if (!cur) return message('Select an object in a group first');
+    const mode = prompt('Group blend mode:\n' + BLEND_MODES.join(', '), cur.tg.blend || 'normal');
+    if (mode === null) return;
+    const m = mode.trim().toLowerCase();
+    if (!BLEND_MODES.includes(m)) return message('Unknown blend mode: ' + mode);
+    setGroupProp('blend', m);
+  }
+  // Markup for the canvas: runs of grouped objects are wrapped so the group is composited as one.
+  function contentMarkup(list) {
+    let out = '', i = 0;
+    while (i < list.length) {
+      const g = list[i].tg;
+      if (!g) { out += shapeMarkup(list[i]); i++; continue; }
+      let j = i;
+      while (j < list.length && list[j].tg && list[j].tg.id === g.id) j++;
+      const bl = g.blend && g.blend !== 'normal' ? `mix-blend-mode:${g.blend};` : '';
+      out += `<g style="isolation:isolate;${bl}" opacity="${g.op ?? 1}">${list.slice(i, j).map(shapeMarkup).join('')}</g>`;
+      i = j;
+    }
+    return out;
   }
 
   function newStyle() {
@@ -2734,6 +2805,11 @@
       ['Calligraphic brush…', calligraphicBrush],
       ['Scatter brush…', scatterBrush],
       ['Pattern brush…', patternBrush],
+      ['Group', groupSelection],
+      ['Ungroup', ungroupSelection],
+      ['Select group', selectGroup],
+      ['Group opacity…', groupOpacity],
+      ['Group blend mode…', groupBlend],
       ['Art brush…', artBrush],
       ['Make opacity mask', makeOpacityMask],
       ['Release opacity mask', releaseOpacityMask],
