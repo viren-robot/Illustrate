@@ -2904,11 +2904,36 @@
     message(`Created outlines for ${texts.length} text object${texts.length > 1 ? 's' : ''}`);
   }
 
+  // A chain starts at a head box holding the text; each box's `next` names the
+  // following box. Text fills each box in turn, and the rest flows on.
+  function chainLayout(head) {
+    const boxes = [head];
+    let cur = head;
+    while (cur.next) {
+      const n = find(cur.next);
+      if (!n || !n.area || boxes.includes(n)) break;
+      boxes.push(n); cur = n;
+    }
+    let rest = head.text || '';
+    return boxes.map(b => {
+      const lh = b.fs * ((styleById(b.styleId) || {}).lead || 1.2);
+      const lines = rest ? wrapLines(rest, b.fs, b.ls, b.area.w) : [];
+      let n = 0;
+      while (n < lines.length && b.fs + n * lh <= b.area.h) n++;
+      rest = lines.slice(n).join(' ');
+      return { box: b, lines: lines.slice(0, n).map((text, k) => ({ text, base: b.fs + k * lh })) };
+    });
+  }
+
   function areaLines(s) {
-    if (!FONT && !HB) { needFont().then(() => refresh()); return [s.text]; }
-    const lh = s.fs * ((styleById(s.styleId) || {}).lead || 1.2);
-    const lines = wrapLines(s.text, s.fs, s.ls, s.area.w);
-    return lines.map((text, k) => ({ text, base: s.fs + k * lh })).filter(l => l.base <= s.area.h);
+    if (!s.area) return [];
+    if (!FONT && !HB) { needFont().then(() => refresh()); return [{ text: s.text || '', base: s.fs }]; }
+    const head = s.chainHead ? find(s.chainHead) : null;
+    if (head && head.area) {
+      const entry = chainLayout(head).find(e => e.box.id === s.id);
+      return entry ? entry.lines : [];
+    }
+    return chainLayout(s)[0].lines;
   }
 
   function areaMarkup(s, fill, stroke, sw) {
@@ -2938,10 +2963,48 @@
     message('Text is live inside the frame: it re-wraps when you edit it or resize the frame');
   }
 
+  function linkTextBoxes() {
+    const sel = selShapes();
+    const head = sel.find(s => s.type === 'text' && s.area);
+    if (!head) return message('Select a live area text box first, then the boxes to link it to');
+    if (head.chainHead) return message('Link from the first box of the chain');
+    const frames = sel.filter(s => s !== head && (s.type !== 'path' || s.closed) && !s.along && !s.area);
+    if (!frames.length) return message('Shift-click one or more closed shapes after the text box');
+    const ids = [];
+    mutate(() => {
+      let prev = head;
+      frames.forEach(f => {
+        const b = bbox(f);
+        const box = { ...deepCopy(head), id: rid(), text: '', x: b.x, y: b.y, area: { w: b.w, h: b.h }, chainHead: head.id, next: null };
+        delete box.along;
+        shapes.splice(shapes.indexOf(f), 1, box);
+        prev.next = box.id; prev = box; ids.push(box.id);
+      });
+      selIds = [head.id, ...ids];
+      selId = head.id;
+    });
+    message(`Linked ${frames.length} box${frames.length > 1 ? 'es' : ''}: the text now flows through them in selection order`);
+  }
+
+  function unlinkTextBoxes() {
+    const sel = selShapes();
+    const head = sel.find(s => s.type === 'text' && s.area && (s.next || s.chainHead));
+    if (!head) return message('Select a box that is part of a linked chain');
+    const headId = head.chainHead || head.id;
+    const h = find(headId) || head;
+    mutate(() => {
+      shapes.forEach(s => { if (s.chainHead === headId) { delete s.chainHead; s.text = ''; } });
+      delete h.next;
+    });
+    message('Boxes unlinked; each keeps its own frame');
+  }
+
   function releaseLiveAreaType() {
     const txt = selShapes().find(s => s.type === 'text' && s.area);
     if (!txt) return message('Select a text object that is live in an area');
     mutate(() => {
+      shapes.forEach(s => { if (s.chainHead === txt.id) { delete s.chainHead; s.text = ''; } });
+      delete txt.next;
       const { x, y, w, h } = { x: txt.x, y: txt.y, ...txt.area };
       const frame = { ...deepCopy(txt), id: rid(), type: 'path', closed: true, nodes: [
         { x, y, in: null, out: null }, { x: x + w, y, in: null, out: null },
@@ -3146,6 +3209,8 @@
       ['Release live text path', releaseLiveTextPath],
       ['Live area type', liveAreaType],
       ['Release live area type', releaseLiveAreaType],
+      ['Link text boxes', linkTextBoxes],
+      ['Unlink text boxes', unlinkTextBoxes],
       ['Area type in shape', areaType],
       ['Toggle kerning', toggleKerning]
     ],
