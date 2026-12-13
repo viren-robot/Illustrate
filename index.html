@@ -497,6 +497,7 @@
     const f = `fill="${fill}" stroke="${stroke}" stroke-width="${sw}" stroke-linejoin="round" stroke-linecap="round"`;
     switch (s.type) {
       case 'rect':
+        if (s.cr) return `<path d="${nodesToD(cornerNodes(s), true)}" ${f}/>`;
         return `<rect x="${s.x}" y="${s.y}" width="${s.w}" height="${s.h}" rx="${s.rx}" ${f}/>`;
       case 'ellipse':
         return `<ellipse cx="${s.x + s.w / 2}" cy="${s.y + s.h / 2}" rx="${s.w / 2}" ry="${s.h / 2}" ${f}/>`;
@@ -1457,10 +1458,45 @@
     const todo = sel.filter(s => s.type === 'rect' || (s.closed && !nodesOf(s).some((n, i) => i && n.sub)));
     if (!todo.length) return message('Round corners works on single closed shapes');
     mutate(() => todo.forEach(s => {
-      if (s.type === 'rect') s.rx = r;
+      if (s.type === 'rect') { s.rx = r; delete s.cr; }
       else setNodes(s, filletNodes(nodesOf(s), r));
     }));
     message(`Rounded corners by ${r}`);
+  }
+  // ---------- live corners: each rectangle corner has its own radius ----------
+  // cr = [top-left, top-right, bottom-right, bottom-left]. The rectangle stays one object.
+  function cornerRadii(s) {
+    const base = s.cr || [s.rx || 0, s.rx || 0, s.rx || 0, s.rx || 0];
+    const lim = Math.min(s.w, s.h) / 2;
+    return base.map(v => Math.max(0, Math.min(Number(v) || 0, lim)));
+  }
+  function cornerNodes(s) {
+    const r = cornerRadii(s), k = 0.5523;
+    const C = [{ x: s.x, y: s.y }, { x: s.x + s.w, y: s.y }, { x: s.x + s.w, y: s.y + s.h }, { x: s.x, y: s.y + s.h }];
+    const unit = (a, b) => { const dx = b.x - a.x, dy = b.y - a.y, d = Math.hypot(dx, dy) || 1; return { x: dx / d, y: dy / d }; };
+    const nodes = [];
+    C.forEach((c, i) => {
+      const prev = C[(i + 3) % 4], next = C[(i + 1) % 4], ri = r[i];
+      if (!ri) { nodes.push({ x: c.x, y: c.y, in: null, out: null }); return; }
+      const d1 = unit(prev, c), d2 = unit(c, next);
+      const S = { x: c.x - d1.x * ri, y: c.y - d1.y * ri };
+      const E = { x: c.x + d2.x * ri, y: c.y + d2.y * ri };
+      const c1 = { x: S.x + d1.x * ri * k, y: S.y + d1.y * ri * k };
+      const c2 = { x: E.x - d2.x * ri * k, y: E.y - d2.y * ri * k };
+      nodes.push({ x: S.x, y: S.y, in: null, out: c1 });
+      nodes.push({ x: E.x, y: E.y, in: c2, out: null });
+    });
+    return nodes;
+  }
+  function liveCorners() {
+    const todo = selShapes().filter(s => s.type === 'rect');
+    if (!todo.length) return message('Live corners works on rectangles');
+    const v = prompt('Corner radii: top-left, top-right, bottom-right, bottom-left', cornerRadii(todo[0]).join(', '));
+    if (v === null) return;
+    const r = v.split(',').map(x => parseFloat(x));
+    if (r.length !== 4 || r.some(x => !(x >= 0))) return message('Enter four radii, for example 12, 12, 0, 0');
+    mutate(() => todo.forEach(s => { s.cr = r; }));
+    message('Live corners set');
   }
   // Warps: each point moves relative to the shape's centre (twirl, bulge) or sideways (wave)
   function warpPoint(kind, a, b, q) {
@@ -2601,7 +2637,7 @@
         // a path's X/Y moves its anchors
         const b = bbox(s);
         moveTo(s, clone(s), p === 'x' ? v - b.x : 0, p === 'y' ? v - b.y : 0);
-      } else setPath(s, p, v);
+      } else { setPath(s, p, v); if (p === 'rx') delete s.cr; }
     });
   });
   ['cmyk-c', 'cmyk-m', 'cmyk-y', 'cmyk-k'].forEach(id => {
@@ -2713,6 +2749,7 @@
   }
   function toPaper(s) {
     if (!paperReady()) return null;
+    if (s.type === 'rect' && s.cr) s = { ...s, type: 'path', nodes: cornerNodes(s), closed: true };
     if (s.type === 'rect') return new paper.Path.Rectangle({ point: [s.x, s.y], size: [s.w, s.h] });
     if (s.type === 'ellipse') return new paper.Path.Ellipse({ center: [s.x + s.w / 2, s.y + s.h / 2], radius: [s.w / 2, s.h / 2] });
     if (s.type === 'polygon') {
@@ -3348,6 +3385,7 @@
       ['Fill with pattern…', fillWithPattern],
       ['3D lathe and surface mapping…', lathe3D],
     ['Round corners…', roundCorners],
+      ['Live corners…', liveCorners],
       ['Make mesh gradient', makeMesh],
       ['Remove mesh gradient', removeMesh],
       ['Bring to front', clickBtn('btn-front')],
