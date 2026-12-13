@@ -893,7 +893,8 @@
     guides = [];
     const ids = origs.map(o => o.o.id);
     const targets = shapes.filter(s => !ids.includes(s.id) && isSelectable(s)).map(s => bbox(s));
-    if (!targets.length && !(viewPrefs.guides && docGuides.length) && !viewPrefs.pixelSnap) return { dx, dy };
+    const persp = viewPrefs.persp && viewPrefs.persp.mode;
+    if (!targets.length && !(viewPrefs.guides && docGuides.length) && !viewPrefs.pixelSnap && !persp) return { dx, dy };
     const moved = origs.map(({ c }) => bbox(c, dx, dy));
     const gx0 = Math.min(...moved.map(b => b.x)), gy0 = Math.min(...moved.map(b => b.y));
     const gx1 = Math.max(...moved.map(b => b.x + b.w)), gy1 = Math.max(...moved.map(b => b.y + b.h));
@@ -914,6 +915,10 @@
     });
     if (bestX) { dx += bestX.d; guides.push({ x1: bestX.at, y1: gy0 - 2000, x2: bestX.at, y2: gy1 + 2000 }); }
     if (bestY) { dy += bestY.d; guides.push({ x1: gx0 - 2000, y1: bestY.at, x2: gx1 + 2000, y2: bestY.at }); }
+    if (persp && !bestX && !bestY) {
+      const corr = perspectiveSnap(gx0, gy0, gx1, gy1, tol);
+      if (corr) { dx += corr.x; dy += corr.y; }
+    }
     if (viewPrefs.pixelSnap) {
       const base = origs.map(({ c }) => bbox(c));
       const bx = Math.min(...base.map(b => b.x)), by = Math.min(...base.map(b => b.y));
@@ -921,6 +926,27 @@
       if (!bestY) dy += Math.round(by + dy) - (by + dy);
     }
     return { dx, dy };
+  }
+
+  // Perspective snap: a corner of the moved group lands on the nearest grid ray from a vanishing point.
+  // The rays are the same ones perspectiveMarkup draws, so the snap matches what is on screen.
+  function perspectiveSnap(x0, y0, x1, y1, tol) {
+    const P = viewPrefs.persp, ab = activeBox(), L = 4000, step = 50;
+    const rays = [];
+    const addFan = (vp, farX) => {
+      for (let y = ab.y - 200; y <= ab.y + ab.h + 200; y += step) {
+        const d = { x: farX - vp.x, y: y - vp.y }, len = Math.hypot(d.x, d.y);
+        if (len > 1e-6) rays.push({ vp, d, len });
+      }
+    };
+    addFan(P.vp1, ab.x - L);
+    if (P.mode === '2') addFan(P.vp2, ab.x + ab.w + L);
+    let best = null;
+    [{ x: x0, y: y0 }, { x: x1, y: y0 }, { x: x0, y: y1 }, { x: x1, y: y1 }].forEach(c => rays.forEach(r => {
+      const sd = ((c.x - r.vp.x) * r.d.y - (c.y - r.vp.y) * r.d.x) / r.len;
+      if (Math.abs(sd) <= tol && (!best || Math.abs(sd) < Math.abs(best.sd))) best = { sd, nx: r.d.y / r.len, ny: -r.d.x / r.len };
+    }));
+    return best ? { x: -best.sd * best.nx, y: -best.sd * best.ny } : null;
   }
 
   // ---------- styles (character and paragraph) ----------
@@ -975,7 +1001,14 @@
   function omaskDef(s) {
     if (!s.omask) return '';
     const m = s.omask;
-    return `<mask id="om${s.id}" maskUnits="userSpaceOnUse" x="-100000" y="-100000" width="200000" height="200000"><rect x="-100000" y="-100000" width="200000" height="200000" fill="#000"/>${geom(m, m.fill, 'none', 0)}</mask>`;
+    // A gradient mask uses its own gradient: white shows, black hides
+    let fillRef = m.fill, gradDef = '';
+    if (m.grad) {
+      const stops = m.stops || [{ o: 0, c: m.fill }, { o: 1, c: m.fill2 }];
+      gradDef = `<linearGradient id="omg${s.id}" x1="0" y1="0" x2="0" y2="1">` + stops.map(st => `<stop offset="${st.o}" stop-color="${st.c}"/>`).join('') + `</linearGradient>`;
+      fillRef = `url(#omg${s.id})`;
+    }
+    return `${gradDef}<mask id="om${s.id}" maskUnits="userSpaceOnUse" x="-100000" y="-100000" width="200000" height="200000"><rect x="-100000" y="-100000" width="200000" height="200000" fill="#000"/>${geom(m, fillRef, 'none', 0)}</mask>`;
   }
   function makeOpacityMask() {
     const sel = selShapes().filter(s => s.type !== 'text');
@@ -985,7 +1018,7 @@
     const targets = ordered.slice(0, -1);
     const gid = rid();
     mutate(() => {
-      const copy = deepCopy({ type: mask.type, x: mask.x, y: mask.y, w: mask.w, h: mask.h, nodes: mask.nodes, closed: mask.closed, sides: mask.sides, star: mask.star, ratio: mask.ratio, fill: mask.fill, stroke: 'none', sw: 0, rx: mask.rx, mesh: undefined, grad: false });
+      const copy = deepCopy({ type: mask.type, x: mask.x, y: mask.y, w: mask.w, h: mask.h, nodes: mask.nodes, closed: mask.closed, sides: mask.sides, star: mask.star, ratio: mask.ratio, fill: mask.fill, fill2: mask.fill2, grad: mask.grad, stops: mask.stops, stroke: 'none', sw: 0, rx: mask.rx, mesh: undefined });
       copy.gid = gid;
       shapes = shapes.filter(s => s !== mask);
       targets.forEach(t => { t.omask = deepCopy(copy); });
@@ -1001,8 +1034,8 @@
       targets.forEach(t => {
         if (!done.has(t.omask.gid)) {
           done.add(t.omask.gid);
-          const { gid, type, x, y, w, h, nodes, closed, sides, star, ratio, fill, rx } = t.omask;
-          const m = Object.assign(newShape(type, x, y, w, h), { nodes, closed, sides, star, ratio, fill, rx, stroke: 'none', sw: 0 });
+          const { gid, type, x, y, w, h, nodes, closed, sides, star, ratio, fill, fill2, grad, stops, rx } = t.omask;
+          const m = Object.assign(newShape(type, x, y, w, h), { nodes, closed, sides, star, ratio, fill, fill2, grad, stops, rx, stroke: 'none', sw: 0 });
           shapes = [...shapes, m];
         }
         delete t.omask;
@@ -2508,7 +2541,7 @@
       const g = e.target.closest && e.target.closest('[data-id]');
       const s = g && find(g.dataset.id);
       if (!s || !s.lpGroup) { message('Click a Live Paint region'); return; }
-      bucketFill(s); return;
+      bucketFill(s, e.shiftKey); return;
     }
     if (tool === 'pen') {
       if (penNodes.length > 1 && dist(p, penNodes[0]) < 8 / zoom) { finishPen(true); return; }
@@ -3014,8 +3047,8 @@
   }
   const selShapes = () => selIds.map(find).filter(Boolean);
   // glyph origins along one line (no kerning when turned off), with letter spacing
-  function glyphRun(text, fs, ls) {
-    if (HB && HBFONT) return hbRun(text, fs, ls);
+  function glyphRun(text, fs, ls, cf) {
+    if (HB && HBFONT) return hbRun(text, fs, ls, cf);
     const k = fs / FONT.unitsPerEm, items = [], chars = [...text];
     const gl = chars.map(c => FONT.charToGlyph(c));
     let x = 0;
@@ -3028,13 +3061,30 @@
     return { items, width: x };
   }
   // Shape with HarfBuzz: ligatures, alternates and kerning come from the font, plus per-object feature switches.
-  function hbRun(text, fs, ls) {
+  // cf maps character index -> OpenType tag. Runs of equal tags are shaped separately, so kerning across a change is lost.
+  function hbRun(text, fs, ls, cf) {
+    if (!cf || !Object.keys(cf).length) return hbRunPart(text, fs, ls, null);
+    const chars = Array.from(text), items = [];
+    let x = 0, i = 0;
+    while (i < chars.length) {
+      const tag = cf[i] || null;
+      let j = i + 1;
+      while (j < chars.length && (cf[j] || null) === tag) j++;
+      const seg = hbRunPart(chars.slice(i, j).join(''), fs, ls, tag);
+      seg.items.forEach(it => items.push(Object.assign({}, it, { x: it.x + x })));
+      x += seg.width;
+      i = j;
+    }
+    return { items, width: x };
+  }
+  function hbRunPart(text, fs, ls, tag) {
     const useVar = !!(activeAxes && VAR);
     const ot = useVar ? VAR.ot : FONT, hbf = useVar ? VAR.hb : HBFONT;
     const k = fs / ot.unitsPerEm, items = [];
     if (useVar) hbf.setVariations(Object.entries(activeAxes).map(([t, v]) => new HB.Variation(t, v)));
     const feats = Object.entries(Object.assign({ kern: typeKern }, activeOtf || {}))
       .map(([tag, on]) => new HB.Feature(tag, on ? 1 : 0));
+    if (tag) feats.push(new HB.Feature(tag, 1));
     const buf = new HB.Buffer();
     buf.addText(text); buf.guessSegmentProperties();
     HB.shape(hbf, buf, feats);
@@ -3061,9 +3111,9 @@
   }
   // Outline a string. place(originX) returns a point mapper for a glyph at that origin;
   // maxX (optional) drops glyphs that start beyond it (used for type on a path).
-  function outlineParts(text, fs, ls, place, maxX = Infinity) {
+  function outlineParts(text, fs, ls, place, maxX = Infinity, cf) {
     const parts = [];
-    glyphRun(text, fs, ls).items.forEach(it => {
+    glyphRun(text, fs, ls, cf).items.forEach(it => {
       if (it.x > maxX) return;
       const cmds = it.hb ? hbCmds(it.hb, it.gid, fs / VAR.ot.unitsPerEm) : it.g.getPath(0, 0, fs).commands;
       if (cmds.length) glyphParts(cmds, place(it.x)).forEach(p => parts.push(p));
@@ -3162,7 +3212,7 @@
     mutate(() => {
       const ids = texts.map(s => {
         activeOtf = s.otf || null; activeAxes = s.axes || null;
-        const nodes = s.along ? alongOutline(s) : s.area ? areaOutline(s) : joinParts(outlineParts(s.text, s.fs, s.ls, straightPlace(s.x, s.y + s.fs)));
+        const nodes = s.along ? alongOutline(s) : s.area ? areaOutline(s) : joinParts(outlineParts(s.text, s.fs, s.ls, straightPlace(s.x, s.y + s.fs), undefined, s.cf));
         return swapShape(s, outlineShape(s, nodes)).id;
       });
       selIds = ids; selId = ids[0];
@@ -3292,7 +3342,7 @@
     const item = toPaper({ type: 'path', nodes: shiftNodes(s.along.nodes, s.x, s.y), closed: s.along.closed });
     if (!item) { message('Paper.js is still loading, try again'); return []; }
     const len = item.length;
-    const nodes = joinParts(outlineParts(s.text, s.fs, s.ls, alongPlace(item, len), len));
+    const nodes = joinParts(outlineParts(s.text, s.fs, s.ls, alongPlace(item, len), len, s.cf));
     item.remove();
     return nodes;
   }
@@ -3337,8 +3387,8 @@
     const item = toPaper(pth);
     if (!item) return message('Paper.js is still loading, try again');
     const len = item.length;
-    const dropped = glyphRun(txt.text, txt.fs, txt.ls).items.filter(i => i.x > len).length;
-    const nodes = joinParts(outlineParts(txt.text, txt.fs, txt.ls, alongPlace(item, len), len));
+    const dropped = glyphRun(txt.text, txt.fs, txt.ls, txt.cf).items.filter(i => i.x > len).length;
+    const nodes = joinParts(outlineParts(txt.text, txt.fs, txt.ls, alongPlace(item, len), len, txt.cf));
     item.remove();
     if (!nodes.length) return message('Nothing to place on that path');
     mutate(() => {
@@ -4202,7 +4252,15 @@
     commit(before);
     message('Live Paint released: ' + restored.length + ' original shape(s) restored');
   }
-  function bucketFill(s) {
+  // Plain click paints the region's fill. Shift-click paints its edge (stroke), using the current stroke colour.
+  // A line shared by two regions is drawn by both, so the last region painted wins there.
+  function bucketFill(s, edge) {
+    if (edge) {
+      const stroke = (document.querySelector('#ctrl input[data-p="stroke"]') || {}).value || '#000000';
+      mutate(() => { s.stroke = stroke; if (!(s.sw > 0)) s.sw = 2; });
+      message('Painted region edge');
+      return;
+    }
     const fill = (document.querySelector('#ctrl input[data-p="fill"]') || {}).value || '#4f8cff';
     mutate(() => { s.fill = fill; });
     message('Painted region');
