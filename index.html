@@ -514,7 +514,7 @@
           return `<path id="tp${s.id}" d="${nodesToD(shiftNodes(s.along.nodes, s.x, s.y), s.along.closed)}" fill="none" stroke="none"/><text font-size="${s.fs}" font-family="${esc(s.font || 'Inter, Helvetica, Arial, sans-serif')}" font-weight="${s.weight || 800}" letter-spacing="${s.ls || 0}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"><textPath href="#tp${s.id}">${esc(s.text)}</textPath></text>`;
         }
         if (s.area) return areaMarkup(s, fill, stroke, sw);
-        return `<text x="${s.x}" y="${s.y + s.fs}" font-size="${s.fs}" font-family="${esc(s.font || 'Inter, Helvetica, Arial, sans-serif')}" font-weight="${s.weight || 800}" letter-spacing="${s.ls || 0}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${s.axes ? ` font-family="'Illustrate Inter'" font-weight="${s.axes.wght}" style="font-variation-settings:'wght' ${s.axes.wght}, 'opsz' ${s.axes.opsz}"` : s.otf ? ` style="font-feature-settings:${Object.entries(s.otf).map(([t, on]) => `"${t}" ${on ? 1 : 0}`).join(', ')}"` : ''}>${esc(s.text)}</text>`;
+        return `<text x="${s.x}" y="${s.y + s.fs}" font-size="${s.fs}" font-family="${esc(s.font || 'Inter, Helvetica, Arial, sans-serif')}" font-weight="${s.weight || 800}" letter-spacing="${s.ls || 0}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${s.axes ? ` font-family="'Illustrate Inter'" font-weight="${s.axes.wght}" style="font-variation-settings:'wght' ${s.axes.wght}, 'opsz' ${s.axes.opsz}"` : s.otf ? ` style="font-feature-settings:${Object.entries(s.otf).map(([t, on]) => `"${t}" ${on ? 1 : 0}`).join(', ')}"` : ''}>${textBody(s)}</text>`;
     }
     return '';
   }
@@ -1498,6 +1498,66 @@
     mutate(() => todo.forEach(s => { s.cr = r; }));
     message('Live corners set');
   }
+  // ---------- per-character OpenType on screen ----------
+  // s.cf maps a character index to one OpenType tag, e.g. { "0": "salt" }. Shown on screen only.
+  function textBody(s) {
+    const cf = s.cf || {};
+    if (!Object.keys(cf).length) return esc(s.text);
+    return Array.from(s.text).map((ch, i) => cf[i]
+      ? `<tspan style="font-feature-settings:&quot;${cf[i]}&quot; 1">${esc(ch)}</tspan>`
+      : esc(ch)).join('');
+  }
+  function characterFeatures() {
+    const s = selShapes().find(x => x.type === 'text' && !x.along && !x.area);
+    if (!s) return message('Select a plain text object first');
+    const cur = Object.entries(s.cf || {}).map(([i, t]) => `${i}=${t}`).join(', ');
+    const v = prompt('Character features, as index=tag pairs, for example 0=salt, 3=ss01. Leave empty to clear.', cur);
+    if (v === null) return;
+    const cf = {};
+    for (const part of v.split(',').map(x => x.trim()).filter(Boolean)) {
+      const m = part.match(/^(\d+)\s*=\s*([a-z0-9]{4})$/i);
+      if (!m || +m[1] >= Array.from(s.text).length) return message('Use index=tag pairs, such as 0=salt, with a 4-character tag');
+      cf[+m[1]] = m[2].toLowerCase();
+    }
+    mutate(() => { if (Object.keys(cf).length) s.cf = cf; else delete s.cf; });
+    message('Character features set on screen');
+  }
+  // ---------- liquify brush: push nodes under the brush, with a smooth falloff ----------
+  let liq = { r: 40 };
+  function liquifySize() {
+    const v = parseFloat(prompt('Liquify brush radius (document units):', String(liq.r)));
+    if (v > 0) liq.r = v;
+  }
+  function liquifyDown(e, p, before) {
+    const g = e.target.closest && e.target.closest('[data-id]');
+    if (g && !selShapes().some(s => s.id === g.dataset.id)) select(g.dataset.id, false);
+    const targets = selShapes().filter(s => s.type !== 'text' && s.type !== 'image');
+    if (!targets.length) return message('Select a shape or path, then drag to push it');
+    targets.forEach(s => {
+      if (s.type !== 'path') { // shapes become editable paths so their nodes can move
+        s.nodes = nodesOf(s);
+        s.closed = s.type !== 'line';
+        s.type = 'path';
+      }
+    });
+    drag = { mode: 'liq', prev: p, before, moved: false };
+  }
+  function liquifyMove(p) {
+    const d = drag, dx = p.x - d.prev.x, dy = p.y - d.prev.y;
+    if (!dx && !dy) return;
+    d.prev = p; d.moved = true;
+    const R = liq.r;
+    selShapes().forEach(s => {
+      if (!s.nodes) return;
+      s.nodes.forEach(n => {
+        const dist = Math.hypot(n.x - p.x, n.y - p.y);
+        if (dist >= R) return;
+        const w = Math.pow(1 - dist / R, 2);
+        [n, n.in, n.out].forEach(q => { if (q) { q.x += dx * w; q.y += dy * w; } });
+      });
+    });
+    refresh();
+  }
   // Warps: each point moves relative to the shape's centre (twirl, bulge) or sideways (wave)
   function warpPoint(kind, a, b, q) {
     const cx = b.x + b.w / 2, cy = b.y + b.h / 2, R = Math.max(b.w, b.h) / 2 || 1;
@@ -2442,6 +2502,7 @@
 
     if (tool === 'shapebuilder') { sbDown(e, p, before); return; }
     if (tool === 'width') { widthDown(e, p, before); return; }
+    if (tool === 'liquify') { liquifyDown(e, p, before); return; }
     if (tool === 'mesh') { meshDown(e, p); return; }
     if (tool === 'bucket') {
       const g = e.target.closest && e.target.closest('[data-id]');
@@ -2493,6 +2554,7 @@
   svg.addEventListener('pointermove', e => {
     const p = toSvg(e);
     if (tool === 'width' && drag && drag.mode === 'wpt') { widthMove(p); return; }
+    if (tool === 'liquify' && drag && drag.mode === 'liq') { liquifyMove(p); return; }
     if (tool === 'mesh' && drag && drag.mode === 'mpt') { meshMove(p); return; }
     if (tool === 'bucket') {
       const g = e.target.closest && e.target.closest('[data-id]');
@@ -2564,6 +2626,7 @@
     const d = drag; drag = null;
     if (d.mode === 'sb') { sbFinish(d); return; }
     if (d.mode === 'wpt') { commit(d.before); return; }
+    if (d.mode === 'liq') { commit(d.before); return; }
     if (d.mode === 'mpt') {
       if (d.moved) { commit(d.before); return; }
       mutate(() => { d.s.mesh[d.idx].c = currentFill(); });
@@ -3386,6 +3449,8 @@
       ['3D lathe and surface mapping…', lathe3D],
     ['Round corners…', roundCorners],
       ['Live corners…', liveCorners],
+      ['Liquify tool', () => setTool('liquify')],
+      ['Liquify brush size…', liquifySize],
       ['Make mesh gradient', makeMesh],
       ['Remove mesh gradient', removeMesh],
       ['Bring to front', clickBtn('btn-front')],
@@ -3413,6 +3478,7 @@
       ['OpenType features…', setOpenTypeFeatures],
       ['Variable font axes…', setVariableAxes],
       ['Glyph panel…', openGlyphs],
+      ['Character features…', characterFeatures],
       ['Type on a path…', typeOnPath],
       ['Live text on path', liveTextOnPath],
       ['Release live text path', releaseLiveTextPath],
