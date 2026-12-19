@@ -429,6 +429,13 @@ const server = http.createServer(async (req, res) => {
       return;
     }
   }
+  // When Google sign-in is set up, the editor page is only served to signed-in users
+  if (configured('google') && (urlPath === '/' || urlPath === '/index.html' || urlPath === '/login')) {
+    const { sess } = sessionFor(req, res);
+    if (!sess.user && urlPath !== '/login') { res.writeHead(302, { Location: '/login' }); res.end(); return; }
+    if (sess.user && urlPath === '/login') { res.writeHead(302, { Location: '/' }); res.end(); return; }
+    if (urlPath === '/login') urlPath = '/login.html';
+  }
   if (urlPath === '/') urlPath = '/index.html';
   const filePath = path.normalize(path.join(ROOT, urlPath));
 
