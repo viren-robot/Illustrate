@@ -1645,6 +1645,134 @@
     }));
     message(`Width profile “${name}” applied`);
   }
+  // ---------- website: Google sign-in, Dropbox and Box storage, optional Anthropic AI ----------
+  // These need the Illustrate server (run.bat or the hosted website). Each feature stays off until
+  // the server has its keys. The Anthropic key is only kept in this tab and sent with each AI request.
+  const CLOUD_LABEL = { dropbox: 'Dropbox', box: 'Box' };
+  const AI_KEY = 'ill-anthropic-key';
+  let serverInfo = null;
+  async function loadServerInfo() {
+    try {
+      const r = await fetch('/api/session');
+      serverInfo = r.ok ? await r.json() : null;
+    } catch (e) { serverInfo = null; }
+    const q = new URLSearchParams(location.search), a = q.get('auth');
+    if (a) {
+      history.replaceState(null, '', location.pathname);
+      message(a === 'ok' ? 'Connected to ' + (CLOUD_LABEL[q.get('provider')] || 'Google') : 'Sign-in did not finish. Try again.');
+    }
+  }
+  function serverReady(what) {
+    if (!serverInfo) { message(what + ' needs the Illustrate website or server. Open it from its web address, not from a file.'); return false; }
+    return true;
+  }
+  function cloudSignIn(p) {
+    if (!serverReady('Sign-in')) return;
+    if (!serverInfo.providers[p]) return message((CLOUD_LABEL[p] || 'Google') + ' is not set up on this server');
+    location.href = '/auth/' + p + '/start';
+  }
+  async function cloudSignOut() {
+    if (!serverReady('Sign-out')) return;
+    await fetch('/auth/logout', { method: 'POST' });
+    await loadServerInfo();
+    message('Signed out');
+  }
+  function cloudReady(p) {
+    if (!serverReady(CLOUD_LABEL[p])) return false;
+    if (!serverInfo.providers[p]) { message(CLOUD_LABEL[p] + ' is not set up on this server'); return false; }
+    if (!serverInfo.connected[p]) { message('Connect ' + CLOUD_LABEL[p] + ' first (File menu)'); return false; }
+    return true;
+  }
+  async function cloudError(r) {
+    let t = '';
+    try { t = (await r.json()).error; } catch (e) {}
+    return t || ('HTTP ' + r.status);
+  }
+  function applyDoc(d, name) {
+    shapes = d.shapes; layers = d.layers || []; artboards = d.artboards || []; docGuides = d.docGuides || []; styles = d.styles || []; swatches = d.swatches || []; symbols = d.symbols || []; patterns = d.patterns || [];
+    undoStack = []; redoStack = []; selIds = []; selId = null;
+    projectName = name;
+    refresh();
+    savedDoc = docStr(); setDocName();
+  }
+  async function cloudOpen(p) {
+    if (!cloudReady(p)) return;
+    const r = await fetch('/api/cloud/' + p + '/files');
+    if (!r.ok) return message(CLOUD_LABEL[p] + ': ' + await cloudError(r));
+    const list = await r.json();
+    if (!list.length) return message('No Illustrate files in ' + CLOUD_LABEL[p] + ' yet. Save one first.');
+    pickFromList(CLOUD_LABEL[p] + ': open a project', list.map(x => x.name), async name => {
+      const f = await fetch('/api/cloud/' + p + '/file?name=' + encodeURIComponent(name));
+      if (!f.ok) return message(CLOUD_LABEL[p] + ': ' + await cloudError(f));
+      applyDoc(decodeProject(await f.text()), name);
+      message('Opened "' + name + '" from ' + CLOUD_LABEL[p]);
+    });
+  }
+  async function cloudSave(p) {
+    if (!cloudReady(p)) return;
+    const entered = prompt('Project name in ' + CLOUD_LABEL[p] + ' (letters, numbers, spaces, - and _):', projectName || '');
+    const name = entered && entered.trim();
+    if (!name) return;
+    if (!/^[A-Za-z0-9 _-]{1,80}$/.test(name)) return message('Invalid project name');
+    const r = await fetch('/api/cloud/' + p + '/file?name=' + encodeURIComponent(name), {
+      method: 'PUT', headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+      body: encodeProject({ shapes, layers, artboards, docGuides, styles, swatches, symbols, patterns })
+    });
+    if (!r.ok) return message('Save failed: ' + await cloudError(r));
+    projectName = name; savedDoc = docStr(); setDocName();
+    message('Saved "' + name + '" to ' + CLOUD_LABEL[p]);
+  }
+  function pickFromList(title, names, onPick) {
+    const wrap = document.createElement('div');
+    wrap.setAttribute('style', 'position:fixed;inset:0;background:rgba(2,23,52,.7);display:flex;align-items:center;justify-content:center;z-index:9999');
+    const box = document.createElement('div');
+    box.setAttribute('style', 'background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:16px;min-width:260px;max-height:70vh;overflow:auto;color:var(--text);font:13px system-ui,sans-serif');
+    const head = document.createElement('div');
+    head.setAttribute('style', 'margin-bottom:10px;font-weight:600');
+    head.textContent = title;
+    box.appendChild(head);
+    names.forEach(n => {
+      const b = document.createElement('button');
+      b.textContent = n;
+      b.setAttribute('style', 'display:block;width:100%;margin:4px 0;padding:8px;text-align:left;background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:4px;cursor:pointer');
+      b.onclick = () => { wrap.remove(); onPick(n); };
+      box.appendChild(b);
+    });
+    const c = document.createElement('button');
+    c.textContent = 'Cancel';
+    c.setAttribute('style', 'margin-top:8px;padding:6px 12px;background:transparent;color:var(--muted);border:1px solid var(--line);border-radius:4px;cursor:pointer');
+    c.onclick = () => wrap.remove();
+    box.appendChild(c);
+    wrap.appendChild(box);
+    wrap.addEventListener('click', e => { if (e.target === wrap) wrap.remove(); });
+    document.body.appendChild(wrap);
+  }
+  function setAnthropicKey() {
+    const v = prompt('Anthropic API key (starts with sk-ant-). It is kept only in this browser tab. Leave empty to remove it.', '');
+    if (v === null) return;
+    if (!v.trim()) { sessionStorage.removeItem(AI_KEY); return message('Anthropic key removed'); }
+    sessionStorage.setItem(AI_KEY, v.trim());
+    message('Anthropic key saved for this tab only');
+  }
+  async function aiDraw() {
+    if (!serverReady('AI drawing')) return;
+    const key = sessionStorage.getItem(AI_KEY);
+    if (!key) return message('Add your Anthropic API key first (File menu)');
+    const text = prompt('Describe a simple drawing made of rectangles and circles:', '');
+    if (!text || !text.trim()) return;
+    message('Drawing with AI…');
+    const r = await fetch('/api/ai', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-anthropic-key': key }, body: JSON.stringify({ prompt: text.trim() }) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) return message(j.error || 'AI request failed');
+    mutate(() => {
+      j.shapes.forEach(sh => {
+        const s = newShape(sh.type, sh.x, sh.y, sh.w, sh.h);
+        s.fill = sh.fill; s.stroke = 'none'; s.sw = 0;
+        shapes.push(s);
+      });
+    });
+    message('Added ' + j.shapes.length + ' shapes from AI');
+  }
   // Warps: each point moves relative to the shape's centre (twirl, bulge) or sideways (wave)
   function warpPoint(kind, a, b, q) {
     const cx = b.x + b.w / 2, cy = b.y + b.h / 2, R = Math.max(b.w, b.h) / 2 || 1;
@@ -2229,6 +2357,7 @@
   $('d3-place').onclick = () => d3Place();
   setupGlyphPanel();
   setTimeout(restoreCmykProfile, 0); // after the whole script has run
+  loadServerInfo();
   $('d3-close').onclick = () => d3Close();
   $('ap-add-stroke').onclick = () => addPaintLayer('stroke');
 
@@ -3520,6 +3649,16 @@
       ['Export PSD (layers)…', exportPSD],
       ['Save as…', saveAs],
       ['Open…', openDialog],
+      ['Sign in with Google…', () => cloudSignIn('google')],
+      ['Sign out of Illustrate…', cloudSignOut],
+      ['Connect Dropbox…', () => cloudSignIn('dropbox')],
+      ['Open from Dropbox…', () => cloudOpen('dropbox')],
+      ['Save to Dropbox…', () => cloudSave('dropbox')],
+      ['Connect Box…', () => cloudSignIn('box')],
+      ['Open from Box…', () => cloudOpen('box')],
+      ['Save to Box…', () => cloudSave('box')],
+      ['Anthropic API key (optional)…', setAnthropicKey],
+      ['Draw with AI from a description…', aiDraw],
       ['Export SVG', clickBtn('btn-svg')],
       ['Export PNG', clickBtn('btn-png')]
     ],
