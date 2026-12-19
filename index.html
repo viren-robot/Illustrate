@@ -504,9 +504,9 @@
       case 'polygon':
         return `<polygon points="${polyPoints(s).map(p => p.x.toFixed(2) + ',' + p.y.toFixed(2)).join(' ')}" ${f}/>`;
       case 'path':
-        return `<path d="${nodesToD(s.nodes, s.closed)}" ${f}/>`;
+        return `<path d="${nodesToD(s.nodes, s.closed)}" ${f}${arrowAttrs(s)}/>`;
       case 'line':
-        return `<line x1="${s.x}" y1="${s.y}" x2="${s.x + s.w}" y2="${s.y + s.h}" stroke="${fill}" stroke-width="${Math.max(2, sw || 6)}" stroke-linecap="round"/>`;
+        return `<line x1="${s.x}" y1="${s.y}" x2="${s.x + s.w}" y2="${s.y + s.h}" stroke="${fill}" stroke-width="${Math.max(2, sw || 6)}" stroke-linecap="round"${arrowAttrs(s)}/>`;
       case 'image':
         return `<image href="${s.src}" x="${s.x}" y="${s.y}" width="${s.w}" height="${s.h}" preserveAspectRatio="none"/>`;
       case 'text':
@@ -643,7 +643,7 @@
     const view = softProofOn() ? shapes.map(s => proofValue(s, '')) : shapes;
     const paper = softProofOn() ? proofHex('#ffffff') : '#ffffff';
     const masks = view.filter(s => s.isMask);
-    defs.innerHTML = view.map(filtersFor).join('') + masks.map(clipPathFor).join('') + view.map(meshPattern).join('') + view.map(omaskDef).join('') + patterns.map(patternDef).join('') + plateDefs();
+    defs.innerHTML = view.map(filtersFor).join('') + masks.map(clipPathFor).join('') + view.map(meshPattern).join('') + view.map(omaskDef).join('') + view.map(arrowDefs).join('') + patterns.map(patternDef).join('') + plateDefs();
     boardsG.innerHTML = artboards.map(b =>
       `<rect x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}" fill="${paper}" data-artboard="${b.id}"/>` +
       `<text x="${b.x}" y="${b.y - 10}" font-size="14" font-family="Inter, Arial, sans-serif" fill="#9aa0ad" data-artboard="${b.id}" style="cursor:pointer">${esc(b.name)}</text>`
@@ -1591,6 +1591,60 @@
     });
     refresh();
   }
+  // ---------- arrowheads: SVG markers on open paths and lines ----------
+  // s.arrows = { start, end }, each 'none' | 'arrow' | 'dot'. Shown on screen and in SVG/PNG.
+  const ARROW_KINDS = ['none', 'arrow', 'dot'];
+  function arrowColour(s) { return s.stroke && s.stroke !== 'none' ? s.stroke : (s.type === 'line' ? s.fill : s.fill) || '#000000'; }
+  function arrowAttrs(s) {
+    if (!s.arrows || s.id === undefined) return '';
+    const out = [];
+    if (s.arrows.start && s.arrows.start !== 'none') out.push(`marker-start="url(#as${s.id})"`);
+    if (s.arrows.end && s.arrows.end !== 'none') out.push(`marker-end="url(#ae${s.id})"`);
+    return out.length ? ' ' + out.join(' ') : '';
+  }
+  function arrowDefs(s) {
+    if (!s.arrows || s.id === undefined) return '';
+    const size = Math.max(10, (s.sw || 2) * 4), col = arrowColour(s);
+    const body = kind => kind === 'dot'
+      ? `<circle cx="5" cy="5" r="4.5" fill="${col}"/>`
+      : `<path d="M0,0 L10,5 L0,10 z" fill="${col}"/>`;
+    const mk = (id, kind) => `<marker id="${id}" viewBox="0 0 10 10" refX="${kind === 'dot' ? 5 : 10}" refY="5" markerWidth="${size}" markerHeight="${size}" markerUnits="userSpaceOnUse" orient="auto-start-reverse">${body(kind)}</marker>`;
+    let out = '';
+    if (s.arrows.start && s.arrows.start !== 'none') out += mk(`as${s.id}`, s.arrows.start);
+    if (s.arrows.end && s.arrows.end !== 'none') out += mk(`ae${s.id}`, s.arrows.end);
+    return out;
+  }
+  function setArrowheads() {
+    const sel = selShapes().filter(s => (s.type === 'path' && !s.closed) || s.type === 'line');
+    if (!sel.length) return message('Select an open path or a line');
+    const v = prompt('Arrowheads: start, end (none, arrow or dot)', 'none, arrow');
+    if (v === null) return;
+    const parts = v.split(',').map(x => x.trim().toLowerCase());
+    if (parts.length !== 2 || !parts.every(x => ARROW_KINDS.includes(x))) return message('Use none, arrow or dot for each end, for example: none, arrow');
+    mutate(() => sel.forEach(s => { s.arrows = { start: parts[0], end: parts[1] }; }));
+    message('Arrowheads set');
+  }
+  // ---------- width profiles: presets that write width points for the Width tool ----------
+  const WIDTH_PROFILES = {
+    taper: b => [{ t: 0, w: b * 0.15 }, { t: 0.5, w: b }, { t: 1, w: b * 0.15 }],
+    swell: b => [{ t: 0, w: b * 0.3 }, { t: 0.5, w: b * 1.6 }, { t: 1, w: b * 0.3 }],
+    pinch: b => [{ t: 0, w: b * 1.4 }, { t: 0.5, w: b * 0.4 }, { t: 1, w: b * 1.4 }],
+    flat: null
+  };
+  function widthProfile() {
+    const sel = selShapes().filter(s => s.type === 'path');
+    if (!sel.length) return message('Select a path');
+    const v = prompt('Width profile: taper, swell, pinch or flat', 'taper');
+    if (v === null) return;
+    const name = v.trim().toLowerCase();
+    if (!Object.prototype.hasOwnProperty.call(WIDTH_PROFILES, name)) return message('Use taper, swell, pinch or flat');
+    mutate(() => sel.forEach(s => {
+      const make = WIDTH_PROFILES[name];
+      if (make) s.widths = make(s.sw > 0 ? s.sw : 8);
+      else delete s.widths;
+    }));
+    message(`Width profile “${name}” applied`);
+  }
   // Warps: each point moves relative to the shape's centre (twirl, bulge) or sideways (wave)
   function warpPoint(kind, a, b, q) {
     const cx = b.x + b.w / 2, cy = b.y + b.h / 2, R = Math.max(b.w, b.h) / 2 || 1;
@@ -2442,8 +2496,16 @@
     while (penNodes.length > 1 && dist(penNodes[penNodes.length - 1], penNodes[penNodes.length - 2]) < 0.5) penNodes.pop();
     if (penNodes.length < 2) { penNodes = []; refresh(); return; }
     const before = snap();
+    let outNodes = penNodes.map(n => ({ x: n.x, y: n.y, in: n.in, out: n.out }));
+    if (tool === 'curvature' && paperReady()) {
+      // continuous smoothing, the same as Object > Smooth curves
+      const item = new paper.Path({ segments: penNodes.map(n => [n.x, n.y]), closed });
+      item.smooth({ type: 'continuous' });
+      const parts = fromPaper(item); item.remove();
+      if (parts[0] && parts[0].nodes.length) outNodes = parts[0].nodes;
+    }
     const s = newShape('path', 0, 0, 0, 0);
-    Object.assign(s, { nodes: penNodes.map(n => ({ x: n.x, y: n.y, in: n.in, out: n.out })), closed,
+    Object.assign(s, { nodes: outNodes, closed,
       fill: closed ? '#4f8cff' : 'none', stroke: '#0b1d3a', sw: 2, brush: 'pen' });
     shapes.push(s); selIds = [s.id]; selId = s.id;
     penNodes = []; penHover = null;
@@ -2543,6 +2605,12 @@
       if (!s || !s.lpGroup) { message('Click a Live Paint region'); return; }
       bucketFill(s, e.shiftKey); return;
     }
+    if (tool === 'curvature') { // click to place anchors; curves are smoothed when the path is finished
+      if (penNodes.length > 1 && dist(p, penNodes[0]) < 8 / zoom) { finishPen(true); return; }
+      penNodes.push({ x: p.x, y: p.y, in: null, out: null });
+      refresh();
+      return;
+    }
     if (tool === 'pen') {
       if (penNodes.length > 1 && dist(p, penNodes[0]) < 8 / zoom) { finishPen(true); return; }
       penNodes.push({ x: p.x, y: p.y, in: null, out: null });
@@ -2604,7 +2672,7 @@
       }
       return;
     }
-    if (tool === 'pen' && !drag) {
+    if ((tool === 'pen' || tool === 'curvature') && !drag) {
       if (penNodes.length) { penHover = p; renderUI(); }
       return;
     }
@@ -2693,7 +2761,7 @@
   });
 
   svg.addEventListener('dblclick', e => {
-    if (tool === 'pen') { finishPen(false); return; }
+    if (tool === 'pen' || tool === 'curvature') { finishPen(false); return; }
     const g = e.target.closest && e.target.closest('[data-id]');
     const s = g && find(g.dataset.id);
     if (s && s.type === 'text') {
@@ -2940,7 +3008,7 @@
     tool = t;
     if (t !== 'shapebuilder') sbDispose();
     $('sb-tool').textContent = (document.querySelector('[data-tool="' + t + '"]') || {}).title?.split(' (')[0].split(' –')[0] || t;
-    if (penNodes.length && t !== 'pen') { penNodes = []; penHover = null; }
+    if (penNodes.length && t !== 'pen' && t !== 'curvature') { penNodes = []; penHover = null; }
     document.querySelectorAll('[data-tool]').forEach(b => b.classList.toggle('on', b.dataset.tool === tool));
     renderUI();
   }
@@ -3499,6 +3567,9 @@
       ['3D lathe and surface mapping…', lathe3D],
     ['Round corners…', roundCorners],
       ['Live corners…', liveCorners],
+      ['Arrowheads…', setArrowheads],
+      ['Curvature tool', () => setTool('curvature')],
+      ['Width profile…', widthProfile],
       ['Liquify tool', () => setTool('liquify')],
       ['Liquify brush size…', liquifySize],
       ['Make mesh gradient', makeMesh],
@@ -3630,7 +3701,7 @@
     if (e.target.matches('input, textarea, select')) return;
     const mod = e.ctrlKey || e.metaKey;
     const k = e.key.toLowerCase();
-    if (e.key === 'Enter' && tool === 'pen') { e.preventDefault(); finishPen(false); return; }
+    if (e.key === 'Enter' && (tool === 'pen' || tool === 'curvature')) { e.preventDefault(); finishPen(false); return; }
     if (e.key === 'Escape') {
       if (penNodes.length) { penNodes = []; penHover = null; refresh(); }
       else { select(null); refresh(); }
