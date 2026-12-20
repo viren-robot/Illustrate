@@ -5,20 +5,20 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Xenoline · Sign in</title>
 <style>
-  html, body { margin: 0; min-height: 100%; background: #021734; color: #e8f4fa; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
+  html, body { margin: 0; min-height: 100%; background: linear-gradient(160deg,#fff4e0,#ffe2c2); color: #3d2b1f; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
   .box { min-height: 100vh; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 22px; text-align: center; padding: 24px; box-sizing: border-box; }
-  h1 { margin: 0; font-size: 32px; color: #ff9f1a; font-weight: 700; }
-  p { margin: 0; color: #37a0c6; max-width: 380px; line-height: 1.5; }
+  h1 { margin: 0; font-size: 32px; color: #e0660f; font-weight: 700; }
+  p { margin: 0; color: #9a6b3f; max-width: 380px; line-height: 1.5; }
   .choices { display: flex; gap: 18px; flex-wrap: wrap; justify-content: center; }
-  .big { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; width: 230px; height: 150px; border-radius: 12px; border: 2px solid #34667b; background: #06213f; color: #e8f4fa; font: inherit; font-size: 20px; font-weight: 700; cursor: pointer; text-decoration: none; box-sizing: border-box; }
-  .big:hover { border-color: #00abfe; background: #0c2d52; }
-  .big small { font-size: 13px; font-weight: 400; color: #37a0c6; }
+  .big { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; width: 230px; height: 150px; border-radius: 12px; border: 2px solid #e0c9a8; background: #fff3e3; color: #3d2b1f; font: inherit; font-size: 20px; font-weight: 700; cursor: pointer; text-decoration: none; box-sizing: border-box; }
+  .big:hover { border-color: #f28c1e; background: #fde8cc; }
+  .big small { font-size: 13px; font-weight: 400; color: #9a6b3f; }
   #keybox { display: flex; flex-direction: column; gap: 10px; width: 100%; max-width: 480px; }
   #keybox[hidden] { display: none; }
-  #key { padding: 12px; border-radius: 6px; border: 1px solid #34667b; background: #021734; color: #e8f4fa; font: inherit; font-family: ui-monospace, Consolas, monospace; }
-  #go { padding: 12px; border-radius: 6px; border: 0; background: #00abfe; color: #021734; font: inherit; font-weight: 700; cursor: pointer; }
+  #key { padding: 12px; border-radius: 6px; border: 1px solid #e0c9a8; background: #fff9f0; color: #3d2b1f; font: inherit; font-family: ui-monospace, Consolas, monospace; }
+  #go { padding: 12px; border-radius: 6px; border: 0; background: #f28c1e; color: #fff9f0; font: inherit; font-weight: 700; cursor: pointer; }
   #go:disabled { opacity: .6; cursor: wait; }
-  .err { color: #ff8a80; min-height: 1.4em; font-size: 14px; }
+  .err { color: #c0392b; min-height: 1.4em; font-size: 14px; }
 </style>
 </head>
 <body>
