@@ -104,7 +104,7 @@ function handleProjects(req, res, urlPath) {
 }
 
 
-// ---- Website features: Google sign-in, Dropbox and Box storage, optional Anthropic AI ----
+// ---- Website features: Google sign-in, Google Drive and Box storage, optional AI ----
 // Each one stays off until its keys are set in the environment. Nothing here is stored on disk:
 // sessions and tokens live in memory, and the Anthropic key is only forwarded, never saved.
 const env = (k, d) => process.env[k] || d;
@@ -116,15 +116,10 @@ const PROVIDERS = {
     authUrl: env('GOOGLE_AUTH_URL', 'https://accounts.google.com/o/oauth2/v2/auth'),
     tokenUrl: env('GOOGLE_TOKEN_URL', 'https://oauth2.googleapis.com/token'),
     userinfoUrl: env('GOOGLE_USERINFO_URL', 'https://openidconnect.googleapis.com/v1/userinfo'),
-    scope: 'openid email profile'
-  },
-  dropbox: {
-    label: 'Dropbox', id: process.env.DROPBOX_APP_KEY, secret: process.env.DROPBOX_APP_SECRET,
-    authUrl: env('DROPBOX_AUTH_URL', 'https://www.dropbox.com/oauth2/authorize'),
-    tokenUrl: env('DROPBOX_TOKEN_URL', 'https://api.dropboxapi.com/oauth2/token'),
-    api: env('DROPBOX_API', 'https://api.dropboxapi.com'),
-    content: env('DROPBOX_CONTENT', 'https://content.dropboxapi.com'),
-    extra: { token_access_type: 'offline' }
+    scope: 'openid email profile https://www.googleapis.com/auth/drive.file',
+    extra: { access_type: 'offline', prompt: 'select_account consent' },
+    driveApi: env('GDRIVE_API', 'https://www.googleapis.com/drive/v3'),
+    driveUpload: env('GDRIVE_UPLOAD', 'https://www.googleapis.com/upload/drive/v3')
   },
   box: {
     label: 'Box', id: process.env.BOX_CLIENT_ID, secret: process.env.BOX_CLIENT_SECRET,
@@ -136,7 +131,7 @@ const PROVIDERS = {
 };
 const configured = p => !!(PROVIDERS[p] && PROVIDERS[p].id && PROVIDERS[p].secret);
 const SESSION_MS = 12 * 3600e3;
-const sessions = new Map();   // session id -> { user, tokens: { google, dropbox, box }, at }
+const sessions = new Map();   // session id -> { user, tokens: { google, box }, at }
 const pending = new Map();    // OAuth state -> { sid, provider, at }
 setInterval(() => {
   const now = Date.now();
@@ -207,7 +202,7 @@ async function handleAuth(req, res, p, op) {
     pending.set(state, { sid, provider: p, at: Date.now() });
     const q = new URLSearchParams(Object.assign({
       client_id: P.id, redirect_uri: PUBLIC_URL + '/auth/' + p + '/callback', response_type: 'code', state
-    }, P.scope ? { scope: P.scope, prompt: 'select_account' } : {}, P.extra || {}));
+    }, P.scope ? { scope: P.scope } : {}, P.extra || {}));
     res.writeHead(302, { Location: P.authUrl + '?' + q.toString() });
     res.end();
     return true;
@@ -237,23 +232,33 @@ async function handleAuth(req, res, p, op) {
   return sendJson(res, 404, { error: 'Not found' }), true;
 }
 
-// ---- Cloud files: one folder called Illustrate in Dropbox or Box ----
+// ---- Cloud files: one folder called Illustrate in Google Drive or Box ----
 const CLOUD_FOLDER = 'Illustrate';
-async function dropboxApi(sess, route, body) {
-  const P = PROVIDERS.dropbox, tok = await accessToken(sess, 'dropbox');
-  return fetch(P.api + route, { method: 'POST', headers: { Authorization: 'Bearer ' + tok, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+async function driveGet(sess, url, opts) {
+  const tok = await accessToken(sess, 'google');
+  const o = Object.assign({}, opts || {});
+  o.headers = Object.assign({ Authorization: 'Bearer ' + tok }, o.headers || {});
+  return fetch(url, o);
 }
-async function dropboxList(sess) {
-  let r = await dropboxApi(sess, '/2/files/list_folder', { path: '/' + CLOUD_FOLDER });
-  if (r.status === 409) return [];
-  if (!r.ok) throw new Error('Dropbox list failed (' + r.status + ')');
-  let j = await r.json(), names = j.entries.filter(e => e['.tag'] === 'file' && e.name.endsWith('.ill')).map(e => e.name);
-  while (j.has_more) {
-    r = await dropboxApi(sess, '/2/files/list_folder/continue', { cursor: j.cursor });
-    j = await r.json();
-    names = names.concat(j.entries.filter(e => e['.tag'] === 'file' && e.name.endsWith('.ill')).map(e => e.name));
-  }
-  return names;
+async function driveFolder(sess, create) {
+  const P = PROVIDERS.google;
+  const q = encodeURIComponent("mimeType='application/vnd.google-apps.folder' and name='" + CLOUD_FOLDER + "' and trashed=false");
+  let r = await driveGet(sess, P.driveApi + '/files?q=' + q + '&fields=files(id,name)');
+  if (!r.ok) throw new Error('Google Drive list failed (' + r.status + ')');
+  const hit = (await r.json()).files[0];
+  if (hit) return hit.id;
+  if (!create) return null;
+  r = await driveGet(sess, P.driveApi + '/files?fields=id', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: CLOUD_FOLDER, mimeType: 'application/vnd.google-apps.folder' }) });
+  if (!r.ok) throw new Error('Google Drive could not create the folder (' + r.status + ')');
+  return (await r.json()).id;
+}
+async function driveFileId(sess, folderId, name) {
+  const q = encodeURIComponent("'" + folderId + "' in parents and name='" + name + "' and trashed=false");
+  const r = await driveGet(sess, PROVIDERS.google.driveApi + '/files?q=' + q + '&fields=files(id,name)');
+  if (!r.ok) throw new Error('Google Drive list failed (' + r.status + ')');
+  const hit = (await r.json()).files[0];
+  return hit ? hit.id : null;
 }
 async function boxGet(sess, url, opts) {
   const tok = await accessToken(sess, 'box');
@@ -279,39 +284,50 @@ async function boxFileId(sess, folderId, name) {
   return hit ? hit.id : null;
 }
 async function handleCloud(req, res, p, op, query) {
-  if (!PROVIDERS[p] || !['dropbox', 'box'].includes(p)) return sendJson(res, 404, { error: 'Unknown storage' }), true;
-  if (!configured(p)) return sendJson(res, 404, { error: PROVIDERS[p].label + ' is not set up on this server' }), true;
+  if (!['drive', 'box'].includes(p)) return sendJson(res, 404, { error: 'Unknown storage' }), true;
+  const tokenKey = p === 'drive' ? 'google' : 'box';
+  if (!configured(tokenKey)) return sendJson(res, 404, { error: (p === 'drive' ? 'Google Drive' : 'Box') + ' is not set up on this server' }), true;
   const { sess } = sessionFor(req, res);
-  if (!sess.tokens[p]) return sendJson(res, 401, { error: 'Connect ' + PROVIDERS[p].label + ' first' }), true;
+  if (!sess.tokens[tokenKey]) return sendJson(res, 401, { error: 'Sign in with ' + (p === 'drive' ? 'Google' : 'Box') + ' first' }), true;
   const name = query.get('name') || '';
   if (op !== 'files' && !/^[A-Za-z0-9 _-]{1,80}$/.test(name)) return sendJson(res, 400, { error: 'Invalid project name' }), true;
+  const P = PROVIDERS.google;
   try {
     if (op === 'files' && req.method === 'GET') {
-      const names = p === 'dropbox' ? await dropboxList(sess) : await (async () => {
+      let names;
+      if (p === 'drive') {
+        const f = await driveFolder(sess, false);
+        if (!f) return sendJson(res, 200, []), true;
+        const q = encodeURIComponent("'" + f + "' in parents and name contains '.ill' and trashed=false");
+        const r = await driveGet(sess, P.driveApi + '/files?q=' + q + '&fields=files(id,name)&pageSize=200');
+        if (!r.ok) throw new Error('Google Drive list failed (' + r.status + ')');
+        names = (await r.json()).files.map(e => e.name).filter(n => n.endsWith('.ill'));
+      } else {
         const f = await boxFolder(sess, false);
-        if (!f) return [];
+        if (!f) return sendJson(res, 200, []), true;
         const r = await boxGet(sess, PROVIDERS.box.api + '/folders/' + f + '/items?limit=1000&fields=name,type,id');
         if (!r.ok) throw new Error('Box list failed (' + r.status + ')');
-        return (await r.json()).entries.filter(e => e.type === 'file' && e.name.endsWith('.ill')).map(e => e.name);
-      })();
+        names = (await r.json()).entries.filter(e => e.type === 'file' && e.name.endsWith('.ill')).map(e => e.name);
+      }
       sendJson(res, 200, names.map(n => ({ name: n.slice(0, -4) })));
       return true;
     }
     if (op === 'file' && req.method === 'GET') {
-      let text;
-      if (p === 'dropbox') {
-        const r = await fetch(PROVIDERS.dropbox.content + '/2/files/download', {
-          method: 'POST', headers: { Authorization: 'Bearer ' + await accessToken(sess, 'dropbox'), 'Dropbox-API-Arg': JSON.stringify({ path: '/' + CLOUD_FOLDER + '/' + name + '.ill' }) }
-        });
-        if (!r.ok) return sendJson(res, 404, { error: 'File not found' }), true;
-        text = await r.text();
+      let text = null;
+      if (p === 'drive') {
+        const f = await driveFolder(sess, false), id = f && await driveFileId(sess, f, name + '.ill');
+        if (id) {
+          const r = await driveGet(sess, P.driveApi + '/files/' + id + '?alt=media');
+          if (r.ok) text = await r.text();
+        }
       } else {
         const f = await boxFolder(sess, false), id = f && await boxFileId(sess, f, name + '.ill');
-        if (!id) return sendJson(res, 404, { error: 'File not found' }), true;
-        const r = await boxGet(sess, PROVIDERS.box.api + '/files/' + id + '/content');
-        if (!r.ok) return sendJson(res, 404, { error: 'File not found' }), true;
-        text = await r.text();
+        if (id) {
+          const r = await boxGet(sess, PROVIDERS.box.api + '/files/' + id + '/content');
+          if (r.ok) text = await r.text();
+        }
       }
+      if (text === null) return sendJson(res, 404, { error: 'File not found' }), true;
       if (!validIll(text)) return sendJson(res, 400, { error: 'Not an Illustrate file' }), true;
       res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
       res.end(text);
@@ -321,14 +337,17 @@ async function handleCloud(req, res, p, op, query) {
       const text = await readBody(req, 20 * 1024 * 1024);
       if (!validIll(text)) return sendJson(res, 400, { error: 'Invalid project file' }), true;
       const file = name + '.ill';
-      if (p === 'dropbox') {
-        const r = await fetch(PROVIDERS.dropbox.content + '/2/files/upload', {
-          method: 'POST',
-          headers: { Authorization: 'Bearer ' + await accessToken(sess, 'dropbox'), 'Content-Type': 'application/octet-stream',
-            'Dropbox-API-Arg': JSON.stringify({ path: '/' + CLOUD_FOLDER + '/' + file, mode: 'overwrite', mute: true }) },
-          body: text
-        });
-        if (!r.ok) throw new Error('Dropbox save failed (' + r.status + ')');
+      if (p === 'drive') {
+        const folder = await driveFolder(sess, true);
+        let id = await driveFileId(sess, folder, file);
+        if (!id) {
+          const r = await driveGet(sess, P.driveApi + '/files?fields=id', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ name: file, parents: [folder] }) });
+          if (!r.ok) throw new Error('Google Drive save failed (' + r.status + ')');
+          id = (await r.json()).id;
+        }
+        const r = await driveGet(sess, P.driveUpload + '/files/' + id + '?uploadType=media', { method: 'PATCH', headers: { 'Content-Type': 'text/plain; charset=utf-8' }, body: text });
+        if (!r.ok) throw new Error('Google Drive save failed (' + r.status + ')');
       } else {
         const folder = await boxFolder(sess, true);
         const id = await boxFileId(sess, folder, file);
@@ -414,17 +433,17 @@ async function handleWeb(req, res, urlPath) {
   if (urlPath === '/api/session' && req.method === 'GET') {
     const { sess } = sessionFor(req, res);
     sendJson(res, 200, {
-      providers: { google: configured('google'), dropbox: configured('dropbox'), box: configured('box') },
-      connected: { dropbox: !!sess.tokens.dropbox, box: !!sess.tokens.box },
+      providers: { google: configured('google'), drive: configured('google'), box: configured('box') },
+      connected: { drive: !!sess.tokens.google, box: !!sess.tokens.box },
       user: sess.user, ai: true
     });
     return true;
   }
   if (urlPath === '/api/ai') return handleAi(req, res);
-  let m = urlPath.match(/^\/auth\/(google|dropbox|box)\/(start|callback)$/);
+  let m = urlPath.match(/^\/auth\/(google|box)\/(start|callback)$/);
   if (m) return handleAuth(req, res, m[1], m[2]);
   if (urlPath === '/auth/logout') return handleAuth(req, res, 'google', 'logout');
-  m = urlPath.match(/^\/api\/cloud\/(dropbox|box)\/(files|file)$/);
+  m = urlPath.match(/^\/api\/cloud\/(drive|box)\/(files|file)$/);
   if (m) return handleCloud(req, res, m[1], m[2], url.searchParams);
   return false;
 }

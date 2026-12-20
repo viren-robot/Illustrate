@@ -1645,10 +1645,10 @@
     }));
     message(`Width profile “${name}” applied`);
   }
-  // ---------- website: Google sign-in, Dropbox and Box storage, optional Anthropic AI ----------
+  // ---------- website: Google sign-in, Google Drive and Box storage, optional AI ----------
   // These need the Illustrate server (run.bat or the hosted website). Each feature stays off until
   // the server has its keys. The Anthropic key is only kept in this tab and sent with each AI request.
-  const CLOUD_LABEL = { dropbox: 'Dropbox', box: 'Box' };
+  const CLOUD_LABEL = { drive: 'Google Drive', box: 'Box' };
   const AI_KEY = 'ill-anthropic-key';
   let serverInfo = null;
   async function loadServerInfo() {
@@ -1659,7 +1659,7 @@
     const q = new URLSearchParams(location.search), a = q.get('auth');
     if (a) {
       history.replaceState(null, '', location.pathname);
-      message(a === 'ok' ? 'Connected to ' + (CLOUD_LABEL[q.get('provider')] || 'Google') : 'Sign-in did not finish. Try again.');
+      message(a === 'ok' ? 'Connected to ' + (q.get('provider') === 'box' ? 'Box' : 'Google') : 'Sign-in did not finish. Try again.');
     }
   }
   function serverReady(what) {
@@ -1680,7 +1680,7 @@
   function cloudReady(p) {
     if (!serverReady(CLOUD_LABEL[p])) return false;
     if (!serverInfo.providers[p]) { message(CLOUD_LABEL[p] + ' is not set up on this server'); return false; }
-    if (!serverInfo.connected[p]) { message('Connect ' + CLOUD_LABEL[p] + ' first (File menu)'); return false; }
+    if (!serverInfo.connected[p]) { message(p === 'drive' ? 'Sign in with Google first (File menu)' : 'Connect Box first (File menu)'); return false; }
     return true;
   }
   async function cloudError(r) {
@@ -3651,9 +3651,8 @@
       ['Open…', openDialog],
       ['Sign in with Google…', () => cloudSignIn('google')],
       ['Sign out of Illustrate…', cloudSignOut],
-      ['Connect Dropbox…', () => cloudSignIn('dropbox')],
-      ['Open from Dropbox…', () => cloudOpen('dropbox')],
-      ['Save to Dropbox…', () => cloudSave('dropbox')],
+      ['Open from Google Drive…', () => cloudOpen('drive')],
+      ['Save to Google Drive…', () => cloudSave('drive')],
       ['Connect Box…', () => cloudSignIn('box')],
       ['Open from Box…', () => cloudOpen('box')],
       ['Save to Box…', () => cloudSave('box')],
