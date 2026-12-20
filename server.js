@@ -3,10 +3,14 @@ const http = require('http');
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
+const os = require('os');
+// Inside a packaged app (Windows .exe) the web files come from the app itself
+let inSea = false;
+try { inSea = require('node:sea').isSea(); } catch (e) { inSea = false; }
 
 const PORT = Number(process.env.PORT) || 3167;
 const HOST = process.env.HOST || '127.0.0.1';
-const ROOT = __dirname;
+const ROOT = inSea ? path.dirname(process.execPath) : __dirname;
 const MAGIC = 'ILLUSTRATE/1\n';
 const EXT = '.ill';
 const LEGACY_EXT = '.json';
@@ -25,7 +29,7 @@ const TYPES = {
 };
 
 // ---- Projects: each project is one .ill file in ./projects ----
-const PROJECTS = path.join(ROOT, 'projects');
+const PROJECTS = inSea ? path.join(process.env.LOCALAPPDATA || os.homedir(), 'Xenoline', 'projects') : path.join(ROOT, 'projects');
 const NAME_RE = /^[A-Za-z0-9 _-]{1,80}$/;
 fs.mkdirSync(PROJECTS, { recursive: true });
 
@@ -507,6 +511,16 @@ const server = http.createServer(async (req, res) => {
   // Never serve anything outside this folder
   if (!filePath.startsWith(ROOT + path.sep)) {
     res.writeHead(403); res.end('Forbidden'); return;
+  }
+
+  if (inSea) {
+    const key = urlPath.replace(/^\/+/, '');
+    let body = null;
+    try { body = require('node:sea').getAsset(key); } catch (e) { body = null; }
+    if (!body) { res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }); res.end('Not found'); return; }
+    res.writeHead(200, { 'Content-Type': TYPES[path.extname(key).toLowerCase()] || 'application/octet-stream', 'Cache-Control': 'no-cache' });
+    res.end(Buffer.from(body));
+    return;
   }
 
   fs.stat(filePath, (err, st) => {
