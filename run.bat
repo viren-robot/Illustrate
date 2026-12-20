@@ -9,7 +9,7 @@ if errorlevel 1 (
   exit /b 1
 )
 
-echo Starting Illustrate on http://localhost:3167 ...
+echo Starting Xenoline on http://localhost:3167 ...
 start "" http://localhost:3167
 node server.js
 pause

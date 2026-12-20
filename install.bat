@@ -1,10 +1,10 @@
 @echo off
 setlocal
 cd /d "%~dp0"
-title Illustrate - install
+title Xenoline - install
 
 echo.
-echo === Illustrate installer ===
+echo === Xenoline installer ===
 echo.
 
 rem 1. Node.js runs the local server. Install it if it is missing.
@@ -44,12 +44,12 @@ if not exist "%~dp0server.js" goto missing
 
 echo.
 echo Installation complete.
-echo Double-click run.bat to start Illustrate, then open http://localhost:3167
+echo Double-click run.bat to start Xenoline, then open http://localhost:3167
 echo.
 pause
 exit /b 0
 
 :missing
-echo Some Illustrate files are missing. Extract the whole zip again and run install.bat from that folder.
+echo Some Xenoline files are missing. Extract the whole zip again and run install.bat from that folder.
 pause
 exit /b 1

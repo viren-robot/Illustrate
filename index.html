@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Illustrate — vector editor</title>
+<title>Xenoline — vector editor</title>
 <script src="vendor/paper-full.min.js"></script>
 <script src="vendor/clipper.js"></script>
 <script src="vendor/imagetracer.js"></script>
@@ -108,7 +108,7 @@
 </head>
 <body>
 <nav id="menubar">
-  <span class="brand">Illustrate</span>
+  <span class="brand">Xenoline</span>
   <span class="menu" data-menu="File">File</span><span class="menu" data-menu="Edit">Edit</span><span class="menu" data-menu="Object">Object</span><span class="menu" data-menu="Type">Type</span><span class="menu" data-menu="Select">Select</span><span class="menu" data-menu="Effect">Effect</span><span class="menu" data-menu="View">View</span><span class="menu" data-menu="Window">Window</span><span class="menu" data-menu="Help">Help</span>
   <span class="spacer"></span>
   <div class="tools-right">
@@ -1646,7 +1646,7 @@
     message(`Width profile “${name}” applied`);
   }
   // ---------- website: Google sign-in, Google Drive and Box storage, optional AI ----------
-  // These need the Illustrate server (run.bat or the hosted website). Each feature stays off until
+  // These need the Xenoline server (run.bat or the hosted website). Each feature stays off until
   // the server has its keys. The Anthropic key is only kept in this tab and sent with each AI request.
   const CLOUD_LABEL = { drive: 'Google Drive', box: 'Box' };
   const AI_KEY = 'ill-anthropic-key';
@@ -1663,7 +1663,7 @@
     }
   }
   function serverReady(what) {
-    if (!serverInfo) { message(what + ' needs the Illustrate website or server. Open it from its web address, not from a file.'); return false; }
+    if (!serverInfo) { message(what + ' needs the Xenoline website or server. Open it from its web address, not from a file.'); return false; }
     return true;
   }
   function cloudSignIn(p) {
@@ -1700,7 +1700,7 @@
     const r = await fetch('/api/cloud/' + p + '/files');
     if (!r.ok) return message(CLOUD_LABEL[p] + ': ' + await cloudError(r));
     const list = await r.json();
-    if (!list.length) return message('No Illustrate files in ' + CLOUD_LABEL[p] + ' yet. Save one first.');
+    if (!list.length) return message('No Xenoline files in ' + CLOUD_LABEL[p] + ' yet. Save one first.');
     pickFromList(CLOUD_LABEL[p] + ': open a project', list.map(x => x.name), async name => {
       const f = await fetch('/api/cloud/' + p + '/file?name=' + encodeURIComponent(name));
       if (!f.ok) return message(CLOUD_LABEL[p] + ': ' + await cloudError(f));
@@ -1909,7 +1909,7 @@
         const names = await listSource(src);
         if (current !== src) return;
         main.innerHTML = '';
-        if (!names.length) main.textContent = 'No Illustrate files here yet.';
+        if (!names.length) main.textContent = 'No Xenoline files here yet.';
         names.forEach(n => main.appendChild(row(src, n)));
       } catch (e) {
         if (current === src) main.textContent = e.message;
@@ -2010,7 +2010,7 @@
         const names = await listSource(src);
         if (target !== src) return;
         main.innerHTML = '';
-        if (!names.length) main.textContent = 'No Illustrate files here yet.';
+        if (!names.length) main.textContent = 'No Xenoline files here yet.';
         names.forEach(n => {
           const r = document.createElement('div');
           r.setAttribute('style', 'cursor:pointer;padding:7px 8px;border-radius:4px');
@@ -2445,15 +2445,15 @@
     const bleed = parseFloat(prompt('Bleed in document units (0 = none; 9 is about 3 mm):', '9'));
     if (!isFinite(bleed) || bleed < 0) return;
     const spots = swatches.filter(sw => sw.spot && shapes.some(s => s.swatchId === sw.id));
-    const pages = ['C', 'M', 'Y', 'K'].flatMap(p => pdfPages(bleed, `Illustrate ${p} plate`, p))
-      .concat(spots.flatMap(sw => pdfPages(bleed, `Illustrate spot: ${sw.name}`, { id: sw.id })));
+    const pages = ['C', 'M', 'Y', 'K'].flatMap(p => pdfPages(bleed, `Xenoline ${p} plate`, p))
+      .concat(spots.flatMap(sw => pdfPages(bleed, `Xenoline spot: ${sw.name}`, { id: sw.id })));
     download('illustrate-separations.pdf', new Blob([makePDF(pages)], { type: 'application/pdf' }));
     message(`Separations PDF: ${pages.length} page(s): C, M, Y, K${spots.length ? ' and ' + spots.length + ' spot plate(s)' : ''}. Process plates are approximate (split from RGB, not an ICC profile).`);
   }
   function exportPDF() {
     const bleed = parseFloat(prompt('Bleed in document units (0 = none; 9 is about 3 mm). Crop marks, registration marks and a slug line are added when bleed is above 0:', '9'));
     if (!isFinite(bleed) || bleed < 0) return;
-    const pdf = pdfDocument(bleed, 'Illustrate');
+    const pdf = pdfDocument(bleed, 'Xenoline');
     download('illustrate.pdf', new Blob([pdf], { type: 'application/pdf' }));
     message('PDF: ' + artboards.length + ' page(s)' + (bleed > 0 ? ' with bleed, crop marks, registration marks and slug' : ''));
   }
@@ -3917,7 +3917,7 @@
       ['Save as…', saveFileDialog],
       ['Open…', openFileDialog],
       ['Sign in with Google…', () => cloudSignIn('google')],
-      ['Sign out of Illustrate…', cloudSignOut],
+      ['Sign out of Xenoline…', cloudSignOut],
       ['Open from Google Drive…', () => cloudOpen('drive')],
       ['Save to Google Drive…', () => cloudSave('drive')],
       ['Connect Box…', () => cloudSignIn('box')],
@@ -4156,7 +4156,7 @@
     Object.assign(star, { fill: '#ffd23f', stroke: '#8a5a00', sw: 3, sides: 5, star: true, ratio: 0.45 });
 
     const title = newShape('text', 120, 430, 0, 0);
-    Object.assign(title, { text: 'Illustrate', fs: 96, fill: '#ff5e62', fill2: '#ffb347', grad: true, stroke: '#ffffff', sw: 2, weight: '900' });
+    Object.assign(title, { text: 'Xenoline', fs: 96, fill: '#ff5e62', fill2: '#ffb347', grad: true, stroke: '#ffffff', sw: 2, weight: '900' });
     title.extrude = { on: true, depth: 22, angle: 35 };
     title.shadow = { on: true, dx: 0, dy: 10, blur: 14, color: '#000000', a: 0.3 };
 
@@ -4356,7 +4356,7 @@
     const bleed = parseFloat(prompt('Bleed in document units (0 = none; 9 is about 3 mm):', '9'));
     if (!isFinite(bleed) || bleed < 0) return;
     const opts = cmykBytes ? { profile: cmykBytes, name: cmykName } : {};
-    download('illustrate-cmyk.pdf', new Blob([makePDF(pdfPages(bleed, 'Illustrate CMYK', 'CMYK'), opts)], { type: 'application/pdf' }));
+    download('xenoline-cmyk.pdf', new Blob([makePDF(pdfPages(bleed, 'Xenoline CMYK', 'CMYK'), opts)], { type: 'application/pdf' }));
     message(cmykXform ? `CMYK PDF converted with “${cmykName}” and the profile embedded as its output intent.` : 'CMYK PDF made without a profile: colours are approximate. Load a CMYK profile first for accurate values.');
   }
   function pdfShapeOps(s, T, plate) {
@@ -4440,7 +4440,7 @@
     const T = (x, y) => [x - b.x, b.h - (y - b.y)];
     let body = '';
     visibleShapes().forEach(s => { body += psShapeOps(s, T); });
-    const eps = `%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 ${fmtN(b.w)} ${fmtN(b.h)}\n%%Creator: Illustrate\n%%Pages: 1\n%%EndComments\n` +
+    const eps = `%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 ${fmtN(b.w)} ${fmtN(b.h)}\n%%Creator: Xenoline\n%%Pages: 1\n%%EndComments\n` +
       `0 0 ${fmtN(b.w)} ${fmtN(b.h)} rectclip\n${body}%%EOF\n`;
     download('illustrate.eps', new Blob([eps], { type: 'application/postscript' }));
     message('EPS: active artboard written (text is not included)');

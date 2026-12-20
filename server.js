@@ -1,4 +1,4 @@
-// Illustrate local server. No dependencies: serves this folder on http://localhost:3167
+// Xenoline local server. No dependencies: serves this folder on http://localhost:3167
 const http = require('http');
 const crypto = require('crypto');
 const fs = require('fs');
@@ -328,7 +328,7 @@ async function handleCloud(req, res, p, op, query) {
         }
       }
       if (text === null) return sendJson(res, 404, { error: 'File not found' }), true;
-      if (!validIll(text)) return sendJson(res, 400, { error: 'Not an Illustrate file' }), true;
+      if (!validIll(text)) return sendJson(res, 400, { error: 'Not a Xenoline file' }), true;
       res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
       res.end(text);
       return true;
@@ -531,6 +531,6 @@ server.on('error', err => {
 });
 
 server.listen(PORT, HOST, () => {
-  console.log('Illustrate is running at http://localhost:' + PORT);
+  console.log('Xenoline is running at http://localhost:' + PORT);
   console.log('Close this window to stop it.');
 });
