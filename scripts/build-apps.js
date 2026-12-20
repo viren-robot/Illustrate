@@ -1,4 +1,4 @@
-// Builds the downloadable apps into ./dist/apps:
+// Builds the downloadable apps into ./apps:
 //   Xenoline-windows.exe   a single Windows program (Node runtime + Xenoline), no install needed
 //   Xenoline-macOS.zip     an installer for Mac: unzip, then double-click Install Xenoline.command
 // Usage: node scripts/build-apps.js   (needs internet for the Node runtimes; uses postject to add the app)
@@ -9,7 +9,7 @@ const { execFileSync, spawnSync } = require('child_process');
 
 const ROOT = path.join(__dirname, '..');
 const BUILD = path.join(ROOT, 'build');
-const OUT = path.join(ROOT, 'dist', 'apps');
+const OUT = path.join(ROOT, 'apps');
 const NODE_VERSION = process.version.replace(/^v/, '');   // match the Node that builds the blob
 const WEB_FILES = ['index.html', 'login.html', 'xenoline-icon-512.png', 'apple-touch-icon.png', 'favicon-32.png', 'xenoline-logo.svg'];
 

@@ -544,6 +544,13 @@ server.on('error', err => {
   process.exit(1);
 });
 
+// On a host where the app files cannot be built in advance (BUILD_APPS=1), build the downloads at startup
+if (process.env.BUILD_APPS === '1' && !fs.existsSync(path.join(ROOT, 'apps', 'Xenoline-windows.exe'))) {
+  console.log('Building the download apps in the background...');
+  require('child_process').spawn(process.execPath, [path.join(ROOT, 'scripts', 'build-apps.js')], { cwd: ROOT, stdio: 'inherit' })
+    .on('exit', code => console.log('App build finished with code ' + code));
+}
+
 server.listen(PORT, HOST, () => {
   console.log('Xenoline is running at http://localhost:' + PORT);
   console.log('Close this window to stop it.');
