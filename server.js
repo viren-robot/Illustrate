@@ -370,26 +370,40 @@ function parseShapes(text) {
 }
 async function handleAi(req, res) {
   if (req.method !== 'POST') return sendJson(res, 405, { error: 'Method not allowed' }), true;
-  const key = req.headers['x-anthropic-key'] || '';
-  if (key.length < 20 || /\s/.test(key)) return sendJson(res, 400, { error: 'Add your Anthropic API key first' }), true;
+  const key = String(req.headers['x-ai-key'] || req.headers['x-anthropic-key'] || '');
+  if (key.length < 20 || /\s/.test(key)) return sendJson(res, 400, { error: 'Add your API key first' }), true;
+  // Anthropic keys start with sk-ant-, NVIDIA keys start with nvapi-
+  const provider = key.startsWith('nvapi-') ? 'nvidia' : key.startsWith('sk-ant-') ? 'anthropic' : null;
+  if (!provider) return sendJson(res, 400, { error: 'Use an Anthropic key (sk-ant-...) or an NVIDIA key (nvapi-...)' }), true;
   let prompt = '';
   try { prompt = String(JSON.parse(await readBody(req, 4000)).prompt || '').trim().slice(0, 1000); } catch (e) {}
   if (!prompt) return sendJson(res, 400, { error: 'Describe what to draw' }), true;
   try {
-    const r = await fetch(env('ANTHROPIC_URL', 'https://api.anthropic.com/v1/messages'), {
-      method: 'POST',
-      headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' },
-      body: JSON.stringify({ model: env('ANTHROPIC_MODEL', 'claude-sonnet-5-5'), max_tokens: 2000, system: AI_SYSTEM, messages: [{ role: 'user', content: prompt }] })
-    });
-    if (r.status === 401 || r.status === 403) return sendJson(res, 401, { error: 'Anthropic rejected this key' }), true;
-    if (!r.ok) return sendJson(res, 502, { error: 'Anthropic request failed (' + r.status + ')' }), true;
+    let r, text = '';
+    if (provider === 'anthropic') {
+      r = await fetch(env('ANTHROPIC_URL', 'https://api.anthropic.com/v1/messages'), {
+        method: 'POST',
+        headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' },
+        body: JSON.stringify({ model: env('ANTHROPIC_MODEL', 'claude-sonnet-5-5'), max_tokens: 2000, system: AI_SYSTEM, messages: [{ role: 'user', content: prompt }] })
+      });
+    } else {
+      r = await fetch(env('NVIDIA_URL', 'https://integrate.api.nvidia.com/v1/chat/completions'), {
+        method: 'POST',
+        headers: { Authorization: 'Bearer ' + key, 'content-type': 'application/json' },
+        body: JSON.stringify({ model: env('NVIDIA_MODEL', 'meta/llama-3.1-70b-instruct'), max_tokens: 2000, messages: [{ role: 'system', content: AI_SYSTEM }, { role: 'user', content: prompt }] })
+      });
+    }
+    if (r.status === 401 || r.status === 403) return sendJson(res, 401, { error: (provider === 'anthropic' ? 'Anthropic' : 'NVIDIA') + ' rejected this key' }), true;
+    if (!r.ok) return sendJson(res, 502, { error: (provider === 'anthropic' ? 'Anthropic' : 'NVIDIA') + ' request failed (' + r.status + ')' }), true;
     const j = await r.json();
-    const text = (j.content || []).filter(c => c.type === 'text').map(c => c.text).join('');
+    text = provider === 'anthropic'
+      ? (j.content || []).filter(c => c.type === 'text').map(c => c.text).join('')
+      : ((j.choices && j.choices[0] && j.choices[0].message && j.choices[0].message.content) || '');
     const shapes = parseShapes(text);
     if (!shapes) return sendJson(res, 502, { error: 'Could not read a drawing from the reply. Try a simpler description.' }), true;
     sendJson(res, 200, { shapes });
   } catch (e) {
-    sendJson(res, 502, { error: 'Could not reach Anthropic' });
+    sendJson(res, 502, { error: 'Could not reach the AI service' });
   }
   return true;
 }

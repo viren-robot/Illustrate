@@ -1748,20 +1748,20 @@
     document.body.appendChild(wrap);
   }
   function setAnthropicKey() {
-    const v = prompt('Anthropic API key (starts with sk-ant-). It is kept only in this browser tab. Leave empty to remove it.', '');
+    const v = prompt('API key: Anthropic (sk-ant-...) or NVIDIA (nvapi-...). It is kept only in this browser tab. Leave empty to remove it.', '');
     if (v === null) return;
-    if (!v.trim()) { sessionStorage.removeItem(AI_KEY); return message('Anthropic key removed'); }
+    if (!v.trim()) { sessionStorage.removeItem(AI_KEY); return message('API key removed'); }
     sessionStorage.setItem(AI_KEY, v.trim());
-    message('Anthropic key saved for this tab only');
+    message('API key saved for this tab only');
   }
   async function aiDraw() {
     if (!serverReady('AI drawing')) return;
     const key = sessionStorage.getItem(AI_KEY);
-    if (!key) return message('Add your Anthropic API key first (File menu)');
+    if (!key) return message('Add an API key first (File menu)');
     const text = prompt('Describe a simple drawing made of rectangles and circles:', '');
     if (!text || !text.trim()) return;
     message('Drawing with AI…');
-    const r = await fetch('/api/ai', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-anthropic-key': key }, body: JSON.stringify({ prompt: text.trim() }) });
+    const r = await fetch('/api/ai', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-ai-key': key }, body: JSON.stringify({ prompt: text.trim() }) });
     const j = await r.json().catch(() => ({}));
     if (!r.ok) return message(j.error || 'AI request failed');
     mutate(() => {
@@ -3657,7 +3657,7 @@
       ['Connect Box…', () => cloudSignIn('box')],
       ['Open from Box…', () => cloudOpen('box')],
       ['Save to Box…', () => cloudSave('box')],
-      ['Anthropic API key (optional)…', setAnthropicKey],
+      ['API key: Anthropic or NVIDIA (optional)…', setAnthropicKey],
       ['Draw with AI from a description…', aiDraw],
       ['Export SVG', clickBtn('btn-svg')],
       ['Export PNG', clickBtn('btn-png')]
