@@ -1931,6 +1931,115 @@
     side.firstChild.setAttribute('style', btnStyle + ';' + selStyle);
     showMain(sources[0][0]);
   }
+  // ---------- File > Save As: pick a location and a name, like Illustrator's Save dialog ----------
+  function saveFileDialog() {
+    const wrap = document.createElement('div');
+    wrap.setAttribute('style', 'position:fixed;inset:0;background:rgba(2,23,52,.7);display:flex;align-items:center;justify-content:center;z-index:9999');
+    const box = document.createElement('div');
+    box.setAttribute('style', 'display:flex;flex-direction:column;width:min(760px,94vw);height:min(500px,84vh);background:var(--panel);border:1px solid var(--line);border-radius:8px;color:var(--text);font:13px system-ui,sans-serif;overflow:hidden');
+    const title = document.createElement('div');
+    title.setAttribute('style', 'padding:12px 16px;font-weight:600;border-bottom:1px solid var(--line)');
+    title.textContent = 'Save As';
+    const body = document.createElement('div');
+    body.setAttribute('style', 'display:flex;flex:1;min-height:0');
+    const side = document.createElement('div');
+    side.setAttribute('style', 'width:180px;border-right:1px solid var(--line);padding:8px;overflow:auto');
+    const main = document.createElement('div');
+    main.setAttribute('style', 'flex:1;padding:8px;overflow:auto');
+    const foot = document.createElement('div');
+    foot.setAttribute('style', 'display:flex;align-items:center;gap:8px;padding:10px 16px;border-top:1px solid var(--line)');
+    const nameLabel = document.createElement('span');
+    nameLabel.textContent = 'Name';
+    const nameIn = document.createElement('input');
+    nameIn.type = 'text';
+    nameIn.value = projectName || 'Untitled';
+    nameIn.setAttribute('style', 'flex:1;padding:7px;background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:4px;font:inherit');
+    const cancel = document.createElement('button');
+    cancel.textContent = 'Cancel';
+    cancel.setAttribute('style', 'padding:7px 16px;background:transparent;color:var(--muted);border:1px solid var(--line);border-radius:4px;cursor:pointer;font:inherit');
+    const save = document.createElement('button');
+    save.textContent = 'Save';
+    save.setAttribute('style', 'padding:7px 16px;background:var(--accent);color:#021734;border:0;border-radius:4px;cursor:pointer;font:inherit;font-weight:700');
+    body.append(side, main);
+    foot.append(nameLabel, nameIn, cancel, save);
+    box.append(title, body, foot);
+    wrap.appendChild(box);
+    document.body.appendChild(wrap);
+    const btnStyle = 'display:block;width:100%;margin:2px 0;padding:8px;text-align:left;background:transparent;color:var(--text);border:1px solid transparent;border-radius:4px;cursor:pointer;font:inherit';
+    const selStyle = 'background:var(--accent);color:#021734;font-weight:600';
+    let target = null;
+    const finish = () => wrap.remove();
+    cancel.onclick = finish;
+    wrap.addEventListener('click', e => { if (e.target === wrap) finish(); });
+    const doSave = async () => {
+      const name = nameIn.value.trim();
+      if (!name) return;
+      if (!/^[A-Za-z0-9 _-]{1,80}$/.test(name)) return message('Use letters, numbers, spaces, - and _ in the name');
+      const text = encodeProject({ shapes, layers, artboards, docGuides, styles, swatches, symbols, patterns });
+      if (target === 'computer') {
+        download(name + '.ill', new Blob([text], { type: 'text/plain' }));
+        finish();
+        projectName = name; savedDoc = docStr(); setDocName();
+        return message('Downloaded "' + name + '.ill"');
+      }
+      save.disabled = true; save.textContent = 'Saving…';
+      try {
+        if (target === 'server') await api('PUT', name, text);
+        else {
+          const r = await fetch('/api/cloud/' + target + '/file?name=' + encodeURIComponent(name), { method: 'PUT', headers: { 'Content-Type': 'text/plain; charset=utf-8' }, body: text });
+          if (!r.ok) throw new Error(await cloudError(r));
+        }
+        addRecent(target, name);
+        finish();
+        projectName = name; savedDoc = docStr(); setDocName();
+        message('Saved "' + name + '" to ' + SOURCE_LABEL[target]);
+      } catch (e) {
+        message('Save failed: ' + e.message);
+        save.disabled = false; save.textContent = 'Save';
+      }
+    };
+    save.onclick = doSave;
+    nameIn.onkeydown = e => { if (e.key === 'Enter') doSave(); };
+    const pickTarget = async (src) => {
+      target = src;
+      side.querySelectorAll('button').forEach(x => x.setAttribute('style', x.dataset.src === src ? btnStyle + ';' + selStyle : btnStyle));
+      main.innerHTML = '';
+      if (src === 'computer') { main.textContent = 'The file is downloaded to your Downloads folder.'; return; }
+      main.textContent = 'Loading…';
+      try {
+        const names = await listSource(src);
+        if (target !== src) return;
+        main.innerHTML = '';
+        if (!names.length) main.textContent = 'No Illustrate files here yet.';
+        names.forEach(n => {
+          const r = document.createElement('div');
+          r.setAttribute('style', 'cursor:pointer;padding:7px 8px;border-radius:4px');
+          r.textContent = n;
+          r.onclick = () => { nameIn.value = n; };
+          main.appendChild(r);
+        });
+      } catch (e) {
+        if (target === src) main.textContent = e.message;
+      }
+    };
+    const sources = [];
+    if (serverInfo) {
+      sources.push(['server', 'This server']);
+      if (serverInfo.connected && serverInfo.connected.drive) sources.push(['drive', 'Google Drive']);
+      if (serverInfo.connected && serverInfo.connected.box) sources.push(['box', 'Box']);
+    }
+    sources.push(['computer', 'Computer']);
+    sources.forEach(([src, label]) => {
+      const b = document.createElement('button');
+      b.textContent = label;
+      b.dataset.src = src;
+      b.setAttribute('style', btnStyle);
+      b.onclick = () => pickTarget(src);
+      side.appendChild(b);
+    });
+    pickTarget(sources[0][0]);
+    nameIn.focus();
+  }
   // Warps: each point moves relative to the shape's centre (twirl, bulge) or sideways (wave)
   function warpPoint(kind, a, b, q) {
     const cx = b.x + b.w / 2, cy = b.y + b.h / 2, R = Math.max(b.w, b.h) / 2 || 1;
@@ -3805,7 +3914,7 @@
       ['Export DXF', exportDXF],
       ['Export TIFF', exportTIFF],
       ['Export PSD (layers)…', exportPSD],
-      ['Save as…', saveAs],
+      ['Save as…', saveFileDialog],
       ['Open…', openFileDialog],
       ['Sign in with Google…', () => cloudSignIn('google')],
       ['Sign out of Illustrate…', cloudSignOut],
