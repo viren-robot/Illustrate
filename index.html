@@ -1719,6 +1719,7 @@
       body: encodeProject({ shapes, layers, artboards, docGuides, styles, swatches, symbols, patterns })
     });
     if (!r.ok) return message('Save failed: ' + await cloudError(r));
+    addRecent(p, name);
     projectName = name; savedDoc = docStr(); setDocName();
     message('Saved "' + name + '" to ' + CLOUD_LABEL[p]);
   }
@@ -1777,6 +1778,158 @@
       });
     });
     message('Added ' + j.shapes.length + ' shapes from AI');
+  }
+  // ---------- File > Open: a file browser with recent files, like Illustrator's Open dialog ----------
+  const RECENT_KEY = 'ill-recent';
+  const SOURCE_LABEL = { server: 'This server', drive: 'Google Drive', box: 'Box', computer: 'Computer' };
+  function recentList() {
+    try { return JSON.parse(localStorage.getItem(RECENT_KEY) || '[]'); } catch (e) { return []; }
+  }
+  function addRecent(source, name) {
+    const list = recentList().filter(r => !(r.source === source && r.name === name));
+    list.unshift({ source, name, at: Date.now() });
+    localStorage.setItem(RECENT_KEY, JSON.stringify(list.slice(0, 12)));
+  }
+  async function listSource(src) {
+    if (src === 'server') {
+      const r = await fetch('/api/projects');
+      if (!r.ok) throw new Error('Could not read projects on this server');
+      return (await r.json()).map(x => x.name);
+    }
+    const r = await fetch('/api/cloud/' + src + '/files');
+    if (!r.ok) throw new Error(await cloudError(r));
+    return (await r.json()).map(x => x.name);
+  }
+  function openFromComputer() {
+    const inp = document.createElement('input');
+    inp.type = 'file';
+    inp.accept = '.ill,.json';
+    inp.onchange = async () => {
+      const f = inp.files[0];
+      if (!f) return;
+      try {
+        const name = f.name.replace(/\.(ill|json)$/i, '');
+        applyDoc(decodeProject(await f.text()), name);
+        addRecent('computer', name);
+        message('Opened "' + name + '" from your computer');
+      } catch (e) { message('Could not open that file: ' + e.message); }
+    };
+    inp.click();
+  }
+  async function loadFrom(src, name) {
+    if (src === 'computer') return openFromComputer();
+    if (src === 'server') {
+      if (await openProject(name)) addRecent('server', name);
+      return;
+    }
+    const r = await fetch('/api/cloud/' + src + '/file?name=' + encodeURIComponent(name));
+    if (!r.ok) return message(SOURCE_LABEL[src] + ': ' + await cloudError(r));
+    applyDoc(decodeProject(await r.text()), name);
+    addRecent(src, name);
+    message('Opened "' + name + '" from ' + SOURCE_LABEL[src]);
+  }
+  function openFileDialog() {
+    const wrap = document.createElement('div');
+    wrap.setAttribute('style', 'position:fixed;inset:0;background:rgba(2,23,52,.7);display:flex;align-items:center;justify-content:center;z-index:9999');
+    const box = document.createElement('div');
+    box.setAttribute('style', 'display:flex;flex-direction:column;width:min(760px,94vw);height:min(480px,80vh);background:var(--panel);border:1px solid var(--line);border-radius:8px;color:var(--text);font:13px system-ui,sans-serif;overflow:hidden');
+    const title = document.createElement('div');
+    title.setAttribute('style', 'padding:12px 16px;font-weight:600;border-bottom:1px solid var(--line)');
+    title.textContent = 'Open';
+    const body = document.createElement('div');
+    body.setAttribute('style', 'display:flex;flex:1;min-height:0');
+    const side = document.createElement('div');
+    side.setAttribute('style', 'width:180px;border-right:1px solid var(--line);padding:8px;overflow:auto');
+    const main = document.createElement('div');
+    main.setAttribute('style', 'flex:1;padding:8px;overflow:auto');
+    const foot = document.createElement('div');
+    foot.setAttribute('style', 'display:flex;justify-content:flex-end;gap:8px;padding:10px 16px;border-top:1px solid var(--line)');
+    body.append(side, main);
+    box.append(title, body, foot);
+    wrap.appendChild(box);
+    document.body.appendChild(wrap);
+    const btnStyle = 'display:block;width:100%;margin:2px 0;padding:8px;text-align:left;background:transparent;color:var(--text);border:1px solid transparent;border-radius:4px;cursor:pointer;font:inherit';
+    const selStyle = 'background:var(--accent);color:#021734;font-weight:600';
+    let current = null, selected = null, openBtn;
+
+    const makeBtn = (text, onClick) => {
+      const b = document.createElement('button');
+      b.textContent = text;
+      b.setAttribute('style', btnStyle);
+      b.onclick = onClick;
+      return b;
+    };
+    const finish = () => wrap.remove();
+    const cancel = makeBtn('Cancel', finish);
+    cancel.setAttribute('style', 'padding:7px 16px;background:transparent;color:var(--muted);border:1px solid var(--line);border-radius:4px;cursor:pointer;font:inherit');
+    openBtn = makeBtn('Open', () => openSelected());
+    openBtn.setAttribute('style', 'padding:7px 16px;background:var(--accent);color:#021734;border:0;border-radius:4px;cursor:pointer;font:inherit;font-weight:700;opacity:.5');
+    openBtn.disabled = true;
+    foot.append(cancel, openBtn);
+
+    const setSelected = (item) => {
+      selected = item;
+      openBtn.disabled = !item;
+      openBtn.style.opacity = item ? '1' : '.5';
+      main.querySelectorAll('[data-row]').forEach(r => r.setAttribute('style', r === (item && item.el) ? selStyle : 'cursor:pointer;padding:7px 8px;border-radius:4px'));
+    };
+    const openSelected = () => {
+      if (!selected) return;
+      const { src, name } = selected;
+      finish();
+      loadFrom(src, name);
+    };
+    const row = (src, name, label) => {
+      const el = document.createElement('div');
+      el.setAttribute('data-row', '1');
+      el.setAttribute('style', 'cursor:pointer;padding:7px 8px;border-radius:4px');
+      el.textContent = label || name;
+      const item = { src, name, el };
+      el.onclick = () => setSelected(item);
+      el.ondblclick = () => { setSelected(item); openSelected(); };
+      return el;
+    };
+    const showMain = async (src) => {
+      current = src;
+      selected = null;
+      openBtn.disabled = true; openBtn.style.opacity = '.5';
+      main.innerHTML = '';
+      if (src === 'recent') {
+        const list = recentList();
+        if (!list.length) main.textContent = 'No recent files yet. Save or open a file and it will appear here.';
+        list.forEach(r => main.appendChild(row(r.source, r.name, r.name + '  ·  ' + SOURCE_LABEL[r.source])));
+        return;
+      }
+      if (src === 'computer') {
+        main.appendChild(makeBtn('Choose a file on this computer…', () => { finish(); openFromComputer(); }));
+        return;
+      }
+      main.textContent = 'Loading…';
+      try {
+        const names = await listSource(src);
+        if (current !== src) return;
+        main.innerHTML = '';
+        if (!names.length) main.textContent = 'No Illustrate files here yet.';
+        names.forEach(n => main.appendChild(row(src, n)));
+      } catch (e) {
+        if (current === src) main.textContent = e.message;
+      }
+    };
+
+    const sources = [['recent', 'Recent']];
+    if (serverInfo) {
+      sources.push(['server', 'This server']);
+      if (serverInfo.connected && serverInfo.connected.drive) sources.push(['drive', 'Google Drive']);
+      if (serverInfo.connected && serverInfo.connected.box) sources.push(['box', 'Box']);
+    }
+    sources.push(['computer', 'Computer']);
+    sources.forEach(([src, label]) => {
+      const b = makeBtn(label, () => { side.querySelectorAll('button').forEach(x => x.setAttribute('style', btnStyle)); b.setAttribute('style', btnStyle + ';' + selStyle); showMain(src); });
+      side.appendChild(b);
+    });
+    wrap.addEventListener('click', e => { if (e.target === wrap) finish(); });
+    side.firstChild.setAttribute('style', btnStyle + ';' + selStyle);
+    showMain(sources[0][0]);
   }
   // Warps: each point moves relative to the shape's centre (twirl, bulge) or sideways (wave)
   function warpPoint(kind, a, b, q) {
@@ -3653,7 +3806,7 @@
       ['Export TIFF', exportTIFF],
       ['Export PSD (layers)…', exportPSD],
       ['Save as…', saveAs],
-      ['Open…', openDialog],
+      ['Open…', openFileDialog],
       ['Sign in with Google…', () => cloudSignIn('google')],
       ['Sign out of Illustrate…', cloudSignOut],
       ['Open from Google Drive…', () => cloudOpen('drive')],
@@ -4823,6 +4976,7 @@
     if (!name) return saveAs();
     try {
       await api('PUT', name, encodeProject({ shapes, layers, artboards, docGuides, styles, swatches, symbols, patterns }));
+      addRecent('server', name);
       projectName = name; savedDoc = docStr();
       localStorage.setItem('illustrate-last', name);
       setDocName(); message('Saved "' + name + '"');
