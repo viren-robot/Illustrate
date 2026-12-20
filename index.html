@@ -1747,12 +1747,17 @@
     wrap.addEventListener('click', e => { if (e.target === wrap) wrap.remove(); });
     document.body.appendChild(wrap);
   }
-  function setAnthropicKey() {
-    const v = prompt('API key: Anthropic (sk-ant-...) or NVIDIA (nvapi-...). It is kept only in this browser tab. Leave empty to remove it.', '');
+  async function setAnthropicKey() {
+    const v = prompt('API key: Anthropic (sk-ant-...) or NVIDIA (nvapi-...). It is checked with the provider before it is saved. Leave empty to remove it.', '');
     if (v === null) return;
     if (!v.trim()) { sessionStorage.removeItem(AI_KEY); return message('API key removed'); }
+    if (!serverReady('Key checks')) return;
+    message('Checking the key…');
+    const r = await fetch('/api/key/verify', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key: v.trim() }) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) return message(j.error || 'The key was not accepted');
     sessionStorage.setItem(AI_KEY, v.trim());
-    message('API key saved for this tab only');
+    message('Key accepted (' + (j.name || 'checked') + '). Saved for this tab only.');
   }
   async function aiDraw() {
     if (!serverReady('AI drawing')) return;

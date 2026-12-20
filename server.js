@@ -427,6 +427,27 @@ async function handleAi(req, res) {
   return true;
 }
 
+// Checks a key with one tiny request before it is accepted. The key is not stored.
+async function checkKey(key) {
+  const provider = key.startsWith('nvapi-') ? 'nvidia' : key.startsWith('sk-ant-') ? 'anthropic' : null;
+  if (!provider) return { ok: false, error: 'Use an Anthropic key (sk-ant-...) or an NVIDIA key (nvapi-...)' };
+  const name = provider === 'anthropic' ? 'Anthropic' : 'NVIDIA';
+  try {
+    const r = provider === 'anthropic'
+      ? await fetch(env('ANTHROPIC_URL', 'https://api.anthropic.com/v1/messages'), {
+          method: 'POST', headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' },
+          body: JSON.stringify({ model: env('ANTHROPIC_MODEL', 'claude-sonnet-5-5'), max_tokens: 1, messages: [{ role: 'user', content: 'ping' }] }) })
+      : await fetch(env('NVIDIA_URL', 'https://integrate.api.nvidia.com/v1/chat/completions'), {
+          method: 'POST', headers: { Authorization: 'Bearer ' + key, 'content-type': 'application/json' },
+          body: JSON.stringify({ model: env('NVIDIA_MODEL', 'meta/llama-3.1-70b-instruct'), max_tokens: 1, messages: [{ role: 'user', content: 'ping' }] }) });
+    if (r.status === 401 || r.status === 403) return { ok: false, error: name + ' did not accept this key' };
+    if (!r.ok) return { ok: false, error: 'Could not check the key with ' + name + ' (' + r.status + ')' };
+    return { ok: true, provider, name };
+  } catch (e) {
+    return { ok: false, error: 'Could not reach ' + name };
+  }
+}
+
 // Routes for sign-in, cloud storage, session info and AI. Returns true when it answered.
 async function handleWeb(req, res, urlPath) {
   const url = new URL(req.url, PUBLIC_URL);
@@ -440,6 +461,16 @@ async function handleWeb(req, res, urlPath) {
     return true;
   }
   if (urlPath === '/api/ai') return handleAi(req, res);
+  if (urlPath === '/api/key/verify' && req.method === 'POST') {
+    const { sess } = sessionFor(req, res);
+    let key = '';
+    try { key = String(JSON.parse(await readBody(req, 4000)).key || '').trim(); } catch (e) {}
+    if (key.length < 20 || /\s/.test(key)) { sendJson(res, 400, { ok: false, error: 'Enter the full key' }); return true; }
+    const r = await checkKey(key);
+    if (r.ok) sess.keyOk = true;
+    sendJson(res, r.ok ? 200 : 400, r);
+    return true;
+  }
   let m = urlPath.match(/^\/auth\/(google|box)\/(start|callback)$/);
   if (m) return handleAuth(req, res, m[1], m[2]);
   if (urlPath === '/auth/logout') return handleAuth(req, res, 'google', 'logout');
@@ -463,11 +494,12 @@ const server = http.createServer(async (req, res) => {
     }
   }
   // When Google sign-in is set up, the editor page is only served to signed-in users
-  if (configured('google') && (urlPath === '/' || urlPath === '/index.html' || urlPath === '/login')) {
+  if (urlPath === '/login') urlPath = '/login.html';
+  if (configured('google') && (urlPath === '/' || urlPath === '/index.html' || urlPath === '/login.html')) {
     const { sess } = sessionFor(req, res);
-    if (!sess.user && urlPath !== '/login') { res.writeHead(302, { Location: '/login' }); res.end(); return; }
-    if (sess.user && urlPath === '/login') { res.writeHead(302, { Location: '/' }); res.end(); return; }
-    if (urlPath === '/login') urlPath = '/login.html';
+    const signedIn = !!(sess.user || sess.keyOk);
+    if (!signedIn && urlPath !== '/login.html') { res.writeHead(302, { Location: '/login' }); res.end(); return; }
+    if (signedIn && urlPath === '/login.html') { res.writeHead(302, { Location: '/' }); res.end(); return; }
   }
   if (urlPath === '/') urlPath = '/index.html';
   const filePath = path.normalize(path.join(ROOT, urlPath));
